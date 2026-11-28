@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -410,5 +411,55 @@ func TestRunScanHistoryPersistsTrackedRowsToSQLite(t *testing.T) {
 	}
 	if remindedAt.String != time.Date(2026, time.April, 18, 15, 0, 0, 0, time.UTC).Format(time.RFC3339) {
 		t.Fatalf("reminded_at = %q, want %q", remindedAt.String, time.Date(2026, time.April, 18, 15, 0, 0, 0, time.UTC).Format(time.RFC3339))
+	}
+}
+
+func TestRemoveUserCommandKeepsHistoryAndReportsUnknownID(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "history.db")
+	cfgPath := filepath.Join(dir, "config.json")
+	const id = "234567890123456789"
+
+	store, err := openHistoryStore(dbPath)
+	if err != nil {
+		t.Fatalf("openHistoryStore() error = %v", err)
+	}
+	if err := store.addUser(context.Background(), id, "Alice"); err != nil {
+		t.Fatalf("addUser() error = %v", err)
+	}
+	submittedAt := time.Date(2026, time.April, 18, 8, 30, 0, 0, time.UTC)
+	if err := store.writeScanHistory(context.Background(), []historySubmissionRecord{{
+		ThreadDate: time.Date(2026, time.April, 18, 0, 0, 0, 0, time.UTC), UserID: id, Guesses: 4, SubmittedAt: &submittedAt, Source: "tracked-submission",
+	}}, historyReminderRecord{ThreadDate: time.Date(2026, time.April, 18, 0, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatalf("writeScanHistory() error = %v", err)
+	}
+	store.Close()
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"discord-wordle-bot", "remove-user", "--config", cfgPath, "--id", id, "--db-path", dbPath}
+	if code := runCLI(args, &stdout, &stderr, time.Now); code != exitSuccess {
+		t.Fatalf("remove exit = %d, stderr=%q", code, stderr.String())
+	}
+	if code := runCLI(args, &stdout, &stderr, time.Now); code != exitRuntimeError {
+		t.Fatalf("second remove exit = %d, want %d", code, exitRuntimeError)
+	}
+	if !strings.Contains(stderr.String(), "not found") {
+		t.Fatalf("stderr = %q, want not found", stderr.String())
+	}
+	bad := []string{"discord-wordle-bot", "remove-user", "--config", cfgPath, "--id", "abc", "--db-path", dbPath}
+	if code := runCLI(bad, &stdout, &stderr, time.Now); code != exitConfigError {
+		t.Fatalf("invalid id exit = %d, want %d", code, exitConfigError)
+	}
+
+	store, err = openHistoryStore(dbPath)
+	if err != nil {
+		t.Fatalf("reopen error = %v", err)
+	}
+	defer store.Close()
+	var users, subs int
+	store.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&users)
+	store.db.QueryRow(`SELECT COUNT(*) FROM submissions WHERE user_id = ?`, id).Scan(&subs)
+	if users != 0 || subs != 1 {
+		t.Fatalf("users=%d submissions=%d, want 0 and 1", users, subs)
 	}
 }

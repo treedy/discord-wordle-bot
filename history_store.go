@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"github.com/bwmarrin/discordgo"
 	_ "modernc.org/sqlite"
 )
+
+var errUserNotFound = errors.New("user not found")
 
 const defaultHistoryDBPath = "wordle_history.db"
 
@@ -139,6 +142,24 @@ func (s *historyStore) addUser(ctx context.Context, userID, displayName string) 
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO users (user_id, display_name) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET display_name = excluded.display_name`, userID, displayName); err != nil {
 		return fmt.Errorf("add user: exec: %w", err)
+	}
+	return nil
+}
+
+func (s *historyStore) removeUser(ctx context.Context, userID string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("remove user: nil database")
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE user_id = ?`, userID)
+	if err != nil {
+		return fmt.Errorf("remove user: exec: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("remove user: rows affected: %w", err)
+	}
+	if n == 0 {
+		return errUserNotFound
 	}
 	return nil
 }

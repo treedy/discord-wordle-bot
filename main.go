@@ -456,6 +456,12 @@ func runCLI(args []string, stdout, stderr io.Writer, now func() time.Time) int {
 	addUserName := addUserCmd.String("name", "", "display name for the user")
 	addUserDBPath := addUserCmd.String("db-path", defaultHistoryDBPath, "path to SQLite scan-history database")
 
+	removeUserCmd := flag.NewFlagSet("remove-user", flag.ContinueOnError)
+	removeUserCmd.SetOutput(stderr)
+	removeUserCfg := removeUserCmd.String("config", configFilePath, configFilePathDesc)
+	removeUserID := removeUserCmd.String("id", "", "discord user id to remove")
+	removeUserDBPath := removeUserCmd.String("db-path", defaultHistoryDBPath, "path to SQLite scan-history database")
+
 	sendCmd := flag.NewFlagSet(sendRemindersCommand, flag.ContinueOnError)
 	sendCmd.SetOutput(stderr)
 	sendCfg := sendCmd.String("config", configFilePath, configFilePathDesc)
@@ -499,6 +505,11 @@ func runCLI(args []string, stdout, stderr io.Writer, now func() time.Time) int {
 			return exitConfigError
 		}
 		return runAddUser(*addUserCfg, *addUserID, *addUserName, *addUserDBPath, stdout, stderr)
+	case "remove-user":
+		if err := removeUserCmd.Parse(args[2:]); err != nil {
+			return exitConfigError
+		}
+		return runRemoveUser(*removeUserCfg, *removeUserID, *removeUserDBPath, stdout, stderr)
 	case reportStatsCommand:
 		if err := reportCmd.Parse(args[2:]); err != nil {
 			return exitConfigError
@@ -517,6 +528,7 @@ func usage(w io.Writer, programName string) {
 	fmt.Fprintf(w, "  %s  Send reminders for missing users in today's thread\n", sendRemindersCommand)
 	fmt.Fprintf(w, "  %s  Scan a specific day's thread history\n", scanHistoryCommand)
 	fmt.Fprintf(w, "  %s  Add a tracked user to the database (flags: --id, --name, --db-path)\n", "add-user")
+	fmt.Fprintf(w, "  %s  Stop tracking a user; history is kept (flags: --id, --db-path)\n", "remove-user")
 	fmt.Fprintf(w, "  %s  Print a statistics report from stored history\n", reportStatsCommand)
 	fmt.Fprintln(w, "  help            Show this help message")
 }
@@ -636,6 +648,52 @@ func setupTodayThread(cfgPath string, infoLogger, errorLogger *log.Logger, now f
 		threadID:   threadID,
 		threadName: threadName,
 	}, exitSuccess
+}
+
+func containsString(list []string, v string) bool {
+	for _, item := range list {
+		if item == v {
+			return true
+		}
+	}
+	return false
+}
+
+func runRemoveUser(cfgPath, userID, dbPath string, stdout, stderr io.Writer) int {
+	errorLogger := log.New(stderr, "", log.LstdFlags)
+	infoLogger := log.New(stdout, "", log.LstdFlags)
+
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		errorLogger.Printf("--id is required")
+		return exitConfigError
+	}
+	if !discordIDPattern.MatchString(userID) {
+		errorLogger.Printf("invalid --id %q: must be a Discord snowflake", userID)
+		return exitConfigError
+	}
+
+	store, err := openHistoryStore(resolveDBPath(cfgPath, dbPath))
+	if err != nil {
+		errorLogger.Printf("failed to open history store: %v", err)
+		return exitRuntimeError
+	}
+	defer store.Close()
+
+	if err := store.removeUser(context.Background(), userID); err != nil {
+		if errors.Is(err, errUserNotFound) {
+			errorLogger.Printf("user id=%s not found", userID)
+		} else {
+			errorLogger.Printf("failed to remove user: %v", err)
+		}
+		return exitRuntimeError
+	}
+
+	infoLogger.Printf("removed user id=%s", userID)
+	if cfg, err := loadConfig(cfgPath); err == nil && containsString(cfg.TrackedUserIDs, userID) {
+		infoLogger.Printf("warning: id=%s is still listed in tracked_user_ids in %s and is used as a fallback when no users are stored", userID, cfgPath)
+	}
+	return exitSuccess
 }
 
 func runAddUser(cfgPath, userID, displayName, dbPath string, stdout, stderr io.Writer) int {

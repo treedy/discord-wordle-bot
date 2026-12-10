@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log"
@@ -10,8 +11,9 @@ import (
 )
 
 type dailyThreadError struct {
-	op  string
-	err error
+	op       string
+	threadID string
+	err      error
 }
 
 func (e *dailyThreadError) Error() string {
@@ -22,6 +24,14 @@ func (e *dailyThreadError) Unwrap() error {
 	return e.err
 }
 
+type createThreadResult struct {
+	Date       string `json:"date"`
+	Timezone   string `json:"timezone"`
+	ThreadID   string `json:"thread_id"`
+	ThreadName string `json:"thread_name"`
+	Created    bool   `json:"created"`
+}
+
 func createDailyThread(s *discordgo.Session, channelID, threadName, starterPrompt string) (*discordgo.Channel, error) {
 	threadChannel, err := createThreadFn(s, channelID, threadName)
 	if err != nil {
@@ -29,10 +39,56 @@ func createDailyThread(s *discordgo.Session, channelID, threadName, starterPromp
 	}
 
 	if _, err := sendChannelMessageFn(s, threadChannel.ID, starterPrompt); err != nil {
-		return nil, &dailyThreadError{op: "send starter prompt", err: err}
+		return nil, &dailyThreadError{op: "send starter prompt", threadID: threadChannel.ID, err: err}
 	}
 
 	return threadChannel, nil
+}
+
+func ensureDailyThread(ctx context.Context, cfg *Config, dg *discordgo.Session, now time.Time) (*createThreadResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	reqDG := sessionForContext(ctx, dg)
+	today := currentDay(now, cfg.Location)
+	todayTitle := threadTitle(today)
+
+	threads, err := listActiveThreadsFn(reqDG, cfg.ChannelID)
+	if err != nil {
+		return nil, &discordAPIError{op: "list active threads", err: err}
+	}
+
+	threadID, threadName := findTodayThread(threads, today)
+	if threadID != "" {
+		return &createThreadResult{
+			Date:       today.Format(scanDateLayout),
+			Timezone:   cfg.Timezone,
+			ThreadID:   threadID,
+			ThreadName: threadName,
+			Created:    false,
+		}, nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	threadChannel, err := createDailyThread(reqDG, cfg.ChannelID, todayTitle, cfg.StarterPrompt)
+	if err != nil {
+		return nil, err
+	}
+	name := threadChannel.Name
+	if name == "" {
+		name = todayTitle
+	}
+
+	return &createThreadResult{
+		Date:       today.Format(scanDateLayout),
+		Timezone:   cfg.Timezone,
+		ThreadID:   threadChannel.ID,
+		ThreadName: name,
+		Created:    true,
+	}, nil
 }
 
 func runCreateThread(cfgPath, dbPath string, stdout, stderr io.Writer, now func() time.Time) int {

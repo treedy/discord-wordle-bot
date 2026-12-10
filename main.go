@@ -37,10 +37,43 @@ const (
 	sendRemindersCommand = "send-reminders"
 	scanHistoryCommand   = "scan-history"
 	reportStatsCommand   = "report-stats"
+	serveCommand         = "serve"
 
+	defaultServeAddr        = ":8080"
 	scanDateLayout          = "2006-01-02"
 	archivedThreadsPageSize = 100
 )
+
+var (
+	errHistoryThreadNotFound  = errors.New("history thread not found")
+	errAmbiguousHistoryThread = errors.New("multiple history threads matched")
+)
+
+type discordAPIError struct {
+	op  string
+	err error
+}
+
+func (e *discordAPIError) Error() string {
+	return e.op + ": " + e.err.Error()
+}
+
+func (e *discordAPIError) Unwrap() error {
+	return e.err
+}
+
+type historyThreadResolveError struct {
+	sentinel error
+	message  string
+}
+
+func (e *historyThreadResolveError) Error() string {
+	return e.message
+}
+
+func (e *historyThreadResolveError) Unwrap() error {
+	return e.sentinel
+}
 
 var (
 	discordIDPattern  = regexp.MustCompile(`^\d+$`)
@@ -54,11 +87,17 @@ var (
 		return s.User("@me")
 	}
 	listActiveThreadsFn   = listActiveThreads
-	listArchivedThreadsFn = listArchivedThreads
-	createThreadFn        = func(s *discordgo.Session, channelID, name string) (*discordgo.Channel, error) {
+	listArchivedThreadsFn func(s *discordgo.Session, channelID string) ([]*discordgo.Channel, error)
+	archivedThreadsPageFn = func(s *discordgo.Session, channelID string, before *time.Time, limit int) (*discordgo.ThreadsList, error) {
+		return s.ThreadsArchived(channelID, before, limit)
+	}
+	createThreadFn = func(s *discordgo.Session, channelID, name string) (*discordgo.Channel, error) {
 		return s.ThreadStart(channelID, name, discordgo.ChannelTypeGuildPublicThread, 1440)
 	}
-	messagesInChannelFn  = messagesInChannel
+	messagesInChannelFn   func(s *discordgo.Session, channelID string) ([]*discordgo.Message, error)
+	channelMessagesPageFn = func(s *discordgo.Session, channelID string, limit int, beforeID string) ([]*discordgo.Message, error) {
+		return s.ChannelMessages(channelID, limit, beforeID, "", "")
+	}
 	sendChannelMessageFn = func(s *discordgo.Session, channelID, content string) (*discordgo.Message, error) {
 		return s.ChannelMessageSend(channelID, content)
 	}
@@ -172,11 +211,28 @@ func listActiveThreads(s *discordgo.Session, channelID string) ([]*discordgo.Cha
 }
 
 func listArchivedThreads(s *discordgo.Session, channelID string) ([]*discordgo.Channel, error) {
+	return listArchivedThreadsCtx(context.Background(), s, channelID)
+}
+
+func fetchArchivedThreads(ctx context.Context, s *discordgo.Session, channelID string) ([]*discordgo.Channel, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if listArchivedThreadsFn != nil {
+		return listArchivedThreadsFn(s, channelID)
+	}
+	return listArchivedThreadsCtx(ctx, s, channelID)
+}
+
+func listArchivedThreadsCtx(ctx context.Context, s *discordgo.Session, channelID string) ([]*discordgo.Channel, error) {
 	var all []*discordgo.Channel
 	var before *time.Time
 
 	for {
-		threads, err := s.ThreadsArchived(channelID, before, archivedThreadsPageSize)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		threads, err := archivedThreadsPageFn(s, channelID, before, archivedThreadsPageSize)
 		if err != nil {
 			return nil, err
 		}
@@ -236,27 +292,47 @@ func threadTitle(t time.Time) string {
 }
 
 func parseScanDate(value string, location *time.Location) (time.Time, error) {
+	return parseDateValue("--date", value, location)
+}
+
+func parseDateValue(fieldName, value string, location *time.Location) (time.Time, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return time.Time{}, errors.New("--date is required")
+		return time.Time{}, fmt.Errorf("%s is required", fieldName)
 	}
 	if !scanDatePattern.MatchString(value) {
-		return time.Time{}, fmt.Errorf("invalid --date %q: must use YYYY-MM-DD", value)
+		return time.Time{}, fmt.Errorf("invalid %s %q: must use YYYY-MM-DD", fieldName, value)
 	}
 
 	targetDate, err := time.ParseInLocation(scanDateLayout, value, location)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid --date %q: must be a real calendar date in YYYY-MM-DD", value)
+		return time.Time{}, fmt.Errorf("invalid %s %q: must be a real calendar date in YYYY-MM-DD", fieldName, value)
 	}
 	return targetDate, nil
 }
 
 func messagesInChannel(s *discordgo.Session, channelID string) ([]*discordgo.Message, error) {
-	// fetch up to 200 messages using pagination (in most threads that's enough)
+	return messagesInChannelCtx(context.Background(), s, channelID)
+}
+
+func fetchMessagesInChannel(ctx context.Context, s *discordgo.Session, channelID string) ([]*discordgo.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if messagesInChannelFn != nil {
+		return messagesInChannelFn(s, channelID)
+	}
+	return messagesInChannelCtx(ctx, s, channelID)
+}
+
+func messagesInChannelCtx(ctx context.Context, s *discordgo.Session, channelID string) ([]*discordgo.Message, error) {
 	var all []*discordgo.Message
 	before := ""
 	for {
-		msgs, err := s.ChannelMessages(channelID, 100, before, "", "")
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		msgs, err := channelMessagesPageFn(s, channelID, 100, before)
 		if err != nil {
 			return nil, err
 		}
@@ -392,18 +468,28 @@ func historyThreadMatches(source string, threads []*discordgo.Channel, target ti
 }
 
 func resolveHistoryThread(s *discordgo.Session, channelID string, target time.Time, location *time.Location) (*historyThreadMatch, error) {
+	return resolveHistoryThreadCtx(context.Background(), s, channelID, target, location)
+}
+
+func resolveHistoryThreadCtx(ctx context.Context, s *discordgo.Session, channelID string, target time.Time, location *time.Location) (*historyThreadMatch, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	activeThreads, err := listActiveThreadsFn(s, channelID)
 	if err != nil {
-		return nil, fmt.Errorf("list active threads: %w", err)
+		return nil, &discordAPIError{op: "list active threads", err: err}
 	}
 	activeMatches, err := historyThreadMatches("active", activeThreads, target, location)
 	if err != nil {
 		return nil, err
 	}
 
-	archivedThreads, err := listArchivedThreadsFn(s, channelID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	archivedThreads, err := fetchArchivedThreads(ctx, s, channelID)
 	if err != nil {
-		return nil, fmt.Errorf("list archived threads: %w", err)
+		return nil, &discordAPIError{op: "list archived threads", err: err}
 	}
 	archivedMatches, err := historyThreadMatches("archived", archivedThreads, target, location)
 	if err != nil {
@@ -413,7 +499,10 @@ func resolveHistoryThread(s *discordgo.Session, channelID string, target time.Ti
 	matches := append(activeMatches, archivedMatches...)
 	switch len(matches) {
 	case 0:
-		return nil, fmt.Errorf("no thread found for %s (%s)", target.Format(scanDateLayout), threadTitle(target))
+		return nil, &historyThreadResolveError{
+			sentinel: errHistoryThreadNotFound,
+			message:  fmt.Sprintf("no thread found for %s (%s)", target.Format(scanDateLayout), threadTitle(target)),
+		}
 	case 1:
 		return &matches[0], nil
 	default:
@@ -422,7 +511,10 @@ func resolveHistoryThread(s *discordgo.Session, channelID string, target time.Ti
 			ids = append(ids, match.thread.ID)
 		}
 		sort.Strings(ids)
-		return nil, fmt.Errorf("multiple threads matched %s (%s): %s", target.Format(scanDateLayout), threadTitle(target), strings.Join(ids, ", "))
+		return nil, &historyThreadResolveError{
+			sentinel: errAmbiguousHistoryThread,
+			message:  fmt.Sprintf("multiple threads matched %s (%s): %s", target.Format(scanDateLayout), threadTitle(target), strings.Join(ids, ", ")),
+		}
 	}
 }
 
@@ -481,6 +573,12 @@ func runCLI(args []string, stdout, stderr io.Writer, now func() time.Time) int {
 	reportDBPath := reportCmd.String("db-path", defaultHistoryDBPath, "path to SQLite scan-history database")
 	reportOutput := reportCmd.String("output", reportOutputBoth, "report output destination")
 
+	serveCmd := flag.NewFlagSet(serveCommand, flag.ContinueOnError)
+	serveCmd.SetOutput(stderr)
+	serveCfg := serveCmd.String("config", configFilePath, configFilePathDesc)
+	serveDBPath := serveCmd.String("db-path", defaultHistoryDBPath, "path to SQLite scan-history database")
+	serveAddr := serveCmd.String("addr", defaultServeAddr, "HTTP listen address")
+
 	switch cmd {
 	case "help", "-h", "--help":
 		usage(stdout, programName)
@@ -515,6 +613,11 @@ func runCLI(args []string, stdout, stderr io.Writer, now func() time.Time) int {
 			return exitConfigError
 		}
 		return runReportStats(*reportCfg, *reportPeriod, *reportDate, *reportDBPath, *reportOutput, stdout, stderr)
+	case serveCommand:
+		if err := serveCmd.Parse(args[2:]); err != nil {
+			return exitConfigError
+		}
+		return runServe(*serveCfg, *serveDBPath, *serveAddr, stdout, stderr, now)
 	default:
 		usage(stderr, programName)
 		return exitConfigError
@@ -530,7 +633,79 @@ func usage(w io.Writer, programName string) {
 	fmt.Fprintf(w, "  %s  Add a tracked user to the database (flags: --id, --name, --db-path)\n", "add-user")
 	fmt.Fprintf(w, "  %s  Stop tracking a user; history is kept (flags: --id, --db-path)\n", "remove-user")
 	fmt.Fprintf(w, "  %s  Print a statistics report from stored history\n", reportStatsCommand)
+	fmt.Fprintf(w, "  %s           Start the REST HTTP server (flags: --config, --db-path, --addr)\n", serveCommand)
 	fmt.Fprintln(w, "  help            Show this help message")
+}
+
+type scanHistoryResult struct {
+	Date            string   `json:"date"`
+	Timezone        string   `json:"timezone"`
+	ThreadID        string   `json:"thread_id"`
+	ThreadName      string   `json:"thread_name"`
+	ThreadSource    string   `json:"thread_source"`
+	Complete        []string `json:"complete"`
+	Missing         []string `json:"missing"`
+	SubmissionRows  int      `json:"submission_rows"`
+	ReminderRows    int      `json:"reminder_rows"`
+	RemindedAt      *string  `json:"reminded_at"`
+	ReminderPresent bool     `json:"reminder_timestamp_present"`
+}
+
+func scanHistoryForDate(ctx context.Context, cfg *Config, store *historyStore, dg *discordgo.Session, targetDate time.Time) (*scanHistoryResult, error) {
+	reqDG := sessionForContext(ctx, dg)
+
+	match, err := resolveHistoryThreadCtx(ctx, reqDG, cfg.ChannelID, targetDate, cfg.Location)
+	if err != nil {
+		return nil, fmt.Errorf("resolve history thread: %w", err)
+	}
+
+	msgs, err := fetchMessagesInChannel(ctx, reqDG, match.thread.ID)
+	if err != nil {
+		return nil, &discordAPIError{op: fmt.Sprintf("fetch messages in history thread id=%s", match.thread.ID), err: err}
+	}
+
+	trackedIDs, _, _, err := store.resolveTrackedUsers(ctx, cfg.TrackedUserIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load users from DB: %w", err)
+	}
+
+	complete, missing := completionStatus(trackedIDs, msgs)
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	currentUser, err := currentUserFn(reqDG)
+	if err != nil {
+		return nil, &discordAPIError{op: "resolve bot user for reminder scan", err: err}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	submissions, reminder := buildScanHistoryRecords(targetDate, trackedIDs, currentUser.ID, cfg.Location, msgs)
+	if err := store.writeScanHistory(ctx, submissions, reminder); err != nil {
+		return nil, fmt.Errorf("persist scan history for thread id=%s: %w", match.thread.ID, err)
+	}
+
+	var remindedAt *string
+	if reminder.RemindedAt != nil {
+		ts := reminder.RemindedAt.UTC().Format(time.RFC3339)
+		remindedAt = &ts
+	}
+
+	return &scanHistoryResult{
+		Date:            targetDate.Format(scanDateLayout),
+		Timezone:        cfg.Timezone,
+		ThreadID:        match.thread.ID,
+		ThreadName:      match.thread.Name,
+		ThreadSource:    match.source,
+		Complete:        complete,
+		Missing:         missing,
+		SubmissionRows:  len(submissions),
+		ReminderRows:    1,
+		RemindedAt:      remindedAt,
+		ReminderPresent: reminder.RemindedAt != nil,
+	}, nil
 }
 
 func runScanHistory(cfgPath, dateValue, dbPath string, stdout, stderr io.Writer) int {
@@ -565,50 +740,16 @@ func runScanHistory(cfgPath, dateValue, dbPath string, stdout, stderr io.Writer)
 	}
 	defer store.Close()
 
-	match, err := resolveHistoryThread(dg, cfg.ChannelID, targetDate, cfg.Location)
+	result, err := scanHistoryForDate(context.Background(), cfg, store, dg, targetDate)
 	if err != nil {
-		errorLogger.Printf("failed to resolve history thread: %v", err)
-		return exitRuntimeError
-	}
-	infoLogger.Printf("found %s history thread name=%q id=%s", match.source, match.thread.Name, match.thread.ID)
-
-	msgs, err := messagesInChannelFn(dg, match.thread.ID)
-	if err != nil {
-		errorLogger.Printf("failed to fetch messages in history thread id=%s: %v", match.thread.ID, err)
+		errorLogger.Printf("failed to %v", err)
 		return exitRuntimeError
 	}
 
-	// load tracked users from DB (fall back to config if empty)
-	users, err := store.listUsers(context.Background())
-	if err != nil {
-		errorLogger.Printf("failed to load users from DB: %v", err)
-		return exitRuntimeError
-	}
-	trackedIDs := make([]string, 0, len(users))
-	for _, u := range users {
-		trackedIDs = append(trackedIDs, u.UserID)
-	}
-	if len(trackedIDs) == 0 {
-		// fallback to config-based tracked IDs for compatibility
-		trackedIDs = cfg.TrackedUserIDs
-	}
-
-	complete, missing := completionStatus(trackedIDs, msgs)
-	infoLogger.Printf("scan-history message summary complete=%v missing=%v", complete, missing)
-
-	currentUser, err := currentUserFn(dg)
-	if err != nil {
-		errorLogger.Printf("failed to resolve bot user for reminder scan: %v", err)
-		return exitRuntimeError
-	}
-
-	submissions, reminder := buildScanHistoryRecords(targetDate, trackedIDs, currentUser.ID, cfg.Location, msgs)
-	if err := store.writeScanHistory(context.Background(), submissions, reminder); err != nil {
-		errorLogger.Printf("failed to persist scan history for thread id=%s: %v", match.thread.ID, err)
-		return exitRuntimeError
-	}
-	infoLogger.Printf("persisted scan history submission_rows=%d reminder_rows=1 reminder_timestamp_present=%v", len(submissions), reminder.RemindedAt != nil)
-	infoLogger.Printf("scan-history summary target_date=%s thread_source=%s thread_id=%s complete_count=%d missing_count=%d submission_rows=%d reminder_rows=1 reminder_timestamp_present=%v", targetDate.Format(scanDateLayout), match.source, match.thread.ID, len(complete), len(missing), len(submissions), reminder.RemindedAt != nil)
+	infoLogger.Printf("found %s history thread name=%q id=%s", result.ThreadSource, result.ThreadName, result.ThreadID)
+	infoLogger.Printf("scan-history message summary complete=%v missing=%v", result.Complete, result.Missing)
+	infoLogger.Printf("persisted scan history submission_rows=%d reminder_rows=%d reminder_timestamp_present=%v", result.SubmissionRows, result.ReminderRows, result.ReminderPresent)
+	infoLogger.Printf("scan-history summary target_date=%s thread_source=%s thread_id=%s complete_count=%d missing_count=%d submission_rows=%d reminder_rows=%d reminder_timestamp_present=%v", result.Date, result.ThreadSource, result.ThreadID, len(result.Complete), len(result.Missing), result.SubmissionRows, result.ReminderRows, result.ReminderPresent)
 	return exitSuccess
 }
 

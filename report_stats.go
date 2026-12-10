@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 const (
@@ -46,6 +47,105 @@ type userPeriodStats struct {
 	solvedEntries int
 }
 
+type userStatsResponse struct {
+	UserID       string   `json:"user_id"`
+	DisplayName  string   `json:"display_name,omitempty"`
+	Best         *int     `json:"best"`
+	Worst        *int     `json:"worst"`
+	Avg          *float64 `json:"avg"`
+	Misses       int      `json:"misses"`
+	AdjustedAvg  *float64 `json:"adjusted_avg"`
+	DaysReminded int      `json:"days_reminded"`
+}
+
+type statsReportResult struct {
+	Period    string              `json:"period"`
+	Date      string              `json:"date"`
+	StartDate string              `json:"start_date"`
+	EndDate   string              `json:"end_date"`
+	Timezone  string              `json:"timezone"`
+	Title     string              `json:"title"`
+	Users     []userStatsResponse `json:"users"`
+	Table     string              `json:"table"`
+}
+
+type postStatsReportResult struct {
+	statsReportResult
+	ChannelID string `json:"channel_id"`
+	MessageID string `json:"message_id,omitempty"`
+}
+
+func buildStatsReport(ctx context.Context, cfg *Config, store *historyStore, period string, targetDate time.Time) (*statsReportResult, error) {
+	startDate, endDate, err := reportPeriodBounds(period, targetDate)
+	if err != nil {
+		return nil, err
+	}
+
+	submissions, reminders, err := store.queryPeriodStats(ctx, startDate, endDate)
+	if err != nil {
+		return nil, fmt.Errorf("query report stats: %w", err)
+	}
+
+	trackedIDs, displayNames, _, err := store.resolveTrackedUsers(ctx, cfg.TrackedUserIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load users from DB: %w", err)
+	}
+
+	stats := computeUserStats(trackedIDs, submissions, reminders)
+	title := reportTitle(period, targetDate, cfg.Timezone)
+	table := formatStatsTable(title, stats, displayNames)
+
+	users := make([]userStatsResponse, 0, len(stats))
+	for _, stat := range stats {
+		users = append(users, userStatsResponse{
+			UserID:       stat.UserID,
+			DisplayName:  displayNames[stat.UserID],
+			Best:         stat.Best,
+			Worst:        stat.Worst,
+			Avg:          stat.Avg,
+			Misses:       stat.Misses,
+			AdjustedAvg:  stat.AdjustedAvg,
+			DaysReminded: stat.DaysReminded,
+		})
+	}
+
+	return &statsReportResult{
+		Period:    period,
+		Date:      targetDate.Format(scanDateLayout),
+		StartDate: startDate.Format(scanDateLayout),
+		EndDate:   endDate.Format(scanDateLayout),
+		Timezone:  cfg.Timezone,
+		Title:     title,
+		Users:     users,
+		Table:     table,
+	}, nil
+}
+
+func postStatsReport(ctx context.Context, cfg *Config, store *historyStore, dg *discordgo.Session, period string, targetDate time.Time) (*postStatsReportResult, error) {
+	report, err := buildStatsReport(ctx, cfg, store, period, targetDate)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	reqDG := sessionForContext(ctx, dg)
+	msg, err := sendChannelMessageFn(reqDG, cfg.ChannelID, report.Table)
+	if err != nil {
+		return nil, &discordAPIError{op: "post report stats", err: err}
+	}
+
+	result := &postStatsReportResult{
+		statsReportResult: *report,
+		ChannelID:         cfg.ChannelID,
+	}
+	if msg != nil {
+		result.MessageID = msg.ID
+	}
+	return result, nil
+}
+
 func runReportStats(cfgPath, periodValue, dateValue, dbPath, outputValue string, stdout, stderr io.Writer) int {
 	errorLogger := log.New(stderr, "", log.LstdFlags)
 
@@ -73,8 +173,7 @@ func runReportStats(cfgPath, periodValue, dateValue, dbPath, outputValue string,
 		return exitConfigError
 	}
 
-	startDate, endDate, err := reportPeriodBounds(period, targetDate)
-	if err != nil {
+	if _, _, err := reportPeriodBounds(period, targetDate); err != nil {
 		errorLogger.Printf("configuration error: %v", err)
 		return exitConfigError
 	}
@@ -85,36 +184,18 @@ func runReportStats(cfgPath, periodValue, dateValue, dbPath, outputValue string,
 		return exitRuntimeError
 	}
 	defer store.Close()
-	submissions, reminders, err := store.queryPeriodStats(context.Background(), startDate, endDate)
+
+	report, err := buildStatsReport(context.Background(), cfg, store, period, targetDate)
 	if err != nil {
-		errorLogger.Printf("failed to query report stats: %v", err)
+		errorLogger.Printf("failed to %v", err)
 		return exitRuntimeError
 	}
-
-	// load tracked users from DB (fall back to config if empty)
-	users, err := store.listUsers(context.Background())
-	if err != nil {
-		errorLogger.Printf("failed to load users from DB: %v", err)
-		return exitRuntimeError
-	}
-	trackedIDs := make([]string, 0, len(users))
-	displayNames := make(map[string]string, len(users))
-	for _, u := range users {
-		trackedIDs = append(trackedIDs, u.UserID)
-		displayNames[u.UserID] = u.DisplayName
-	}
-	if len(trackedIDs) == 0 {
-		trackedIDs = cfg.TrackedUserIDs
-	}
-
-	stats := computeUserStats(trackedIDs, submissions, reminders)
-	reportText := formatStatsTable(reportTitle(period, targetDate, cfg.Timezone), stats, displayNames)
 
 	writeStdout := outputMode == reportOutputStdout || outputMode == reportOutputBoth
 	postDiscord := outputMode == reportOutputDiscord || outputMode == reportOutputBoth
 
 	if writeStdout {
-		if _, err := io.WriteString(stdout, reportText); err != nil {
+		if _, err := io.WriteString(stdout, report.Table); err != nil {
 			errorLogger.Printf("failed to write report output: %v", err)
 			return exitRuntimeError
 		}
@@ -126,7 +207,7 @@ func runReportStats(cfgPath, periodValue, dateValue, dbPath, outputValue string,
 			errorLogger.Printf("failed to create discord session: %v", err)
 			return exitRuntimeError
 		}
-		if _, err := sendChannelMessageFn(dg, cfg.ChannelID, reportText); err != nil {
+		if _, err := sendChannelMessageFn(dg, cfg.ChannelID, report.Table); err != nil {
 			errorLogger.Printf("failed to post report stats: %v", err)
 			return exitRuntimeError
 		}
@@ -136,15 +217,19 @@ func runReportStats(cfgPath, periodValue, dateValue, dbPath, outputValue string,
 }
 
 func parseReportPeriod(value string) (string, error) {
+	return parsePeriodValue("--period", value)
+}
+
+func parsePeriodValue(fieldName, value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return "", errors.New("--period is required")
+		return "", fmt.Errorf("%s is required", fieldName)
 	}
 	switch value {
 	case reportPeriodDaily, reportPeriodWeekly, reportPeriodMonthly, reportPeriodYearly:
 		return value, nil
 	default:
-		return "", fmt.Errorf("invalid --period %q: supported values: %s", value, strings.Join(supportedReportPeriods, ", "))
+		return "", fmt.Errorf("invalid %s %q: supported values: %s", fieldName, value, strings.Join(supportedReportPeriods, ", "))
 	}
 }
 

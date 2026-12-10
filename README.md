@@ -71,6 +71,42 @@ Show help and usage:
 ./discord-wordle-bot help
 ```
 
+Start the REST HTTP server (single-instance, unauthenticated; deploy behind a private network or authenticating reverse proxy):
+
+```bash
+./discord-wordle-bot serve --config config.json --db-path wordle_history.db --addr :8080
+```
+
+HTTP endpoints (all JSON uses `snake_case`, strict request decoding with a 1 MiB body limit, and `{"error":"..."}` on errors):
+
+| Method & Path | Action | Success Status |
+| --- | --- | --- |
+| `POST /threads` | Create today's thread if missing | `201 Created` (created) / `200 OK` (already exists) |
+| `POST /reminders` | Send reminder for missing tracked users in today's thread | `201 Created` (`sent`) / `200 OK` (`skipped_complete` or `skipped_already_reminded`) |
+| `PUT /history/{date}` | Scan a day's (`YYYY-MM-DD`) thread history into SQLite | `200 OK` |
+| `GET /stats?period=...&date=...` | Compute period stats (`daily`, `weekly`, `monthly`, `yearly`) and rendered table | `200 OK` |
+| `POST /stats/reports` | Compute stats from `{"period","date"}` and post the report to Discord | `201 Created` |
+| `GET /users` | List tracked users stored in SQLite plus config fallback status | `200 OK` |
+| `PUT /users/{id}` | Upsert tracked user with `{"display_name":"..."}` | `200 OK` |
+| `DELETE /users/{id}` | Remove tracked user (retains submission history) | `200 OK` |
+| `GET /healthz` | Process liveness check | `200 OK` |
+| `GET /readyz` | SQLite readiness check | `200 OK` / `503 Service Unavailable` |
+
+Error status mapping: `400` validation/JSON errors, `404` unknown route or missing thread/user, `405` unsupported method, `408` client canceled, `409` ambiguous history threads, `413` body exceeds 1 MiB, `502` Discord API failures, `500` database/internal errors, `503` database not ready, `504` request timeout (55s deadline).
+
+Example requests:
+
+```bash
+curl -X POST http://localhost:8080/threads
+curl -X POST http://localhost:8080/reminders
+curl -X PUT  http://localhost:8080/history/2026-04-18
+curl         "http://localhost:8080/stats?period=weekly&date=2026-04-18"
+curl -X POST http://localhost:8080/stats/reports -H 'Content-Type: application/json' -d '{"period":"weekly","date":"2026-04-18"}'
+curl         http://localhost:8080/users
+curl -X PUT  http://localhost:8080/users/155088535215407106 -H 'Content-Type: application/json' -d '{"display_name":"Alice"}'
+curl -X DELETE http://localhost:8080/users/155088535215407106
+```
+
 4. (Optional) Build and run with Docker
 
 Build the image:

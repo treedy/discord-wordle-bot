@@ -53,13 +53,41 @@ func openHistoryStore(dbPath string) (*historyStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite database: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 
 	store := &historyStore{db: db}
+	if err := store.configurePragmas(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := store.initSchema(context.Background()); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return store, nil
+}
+
+func (s *historyStore) configurePragmas(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("configure sqlite pragmas: nil database")
+	}
+	pragmas := []string{
+		`PRAGMA journal_mode=WAL`,
+		`PRAGMA busy_timeout=5000`,
+	}
+	for _, pragma := range pragmas {
+		if _, err := s.db.ExecContext(ctx, pragma); err != nil {
+			return fmt.Errorf("configure sqlite pragmas (%s): %w", pragma, err)
+		}
+	}
+	return nil
+}
+
+func (s *historyStore) ping(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("ping history store: nil database")
+	}
+	return s.db.PingContext(ctx)
 }
 
 func (s *historyStore) Close() error {
@@ -131,6 +159,25 @@ func (s *historyStore) listUsers(ctx context.Context) ([]userRow, error) {
 		return nil, fmt.Errorf("list users: iterate: %w", err)
 	}
 	return users, nil
+}
+
+func (s *historyStore) resolveTrackedUsers(ctx context.Context, fallbackIDs []string) ([]string, map[string]string, bool, error) {
+	users, err := s.listUsers(ctx)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	trackedIDs := make([]string, 0, len(users))
+	displayNames := make(map[string]string, len(users))
+	for _, u := range users {
+		trackedIDs = append(trackedIDs, u.UserID)
+		displayNames[u.UserID] = u.DisplayName
+	}
+	if len(trackedIDs) == 0 {
+		fallbackCopy := make([]string, len(fallbackIDs))
+		copy(fallbackCopy, fallbackIDs)
+		return fallbackCopy, displayNames, len(fallbackCopy) > 0, nil
+	}
+	return trackedIDs, displayNames, false, nil
 }
 
 func (s *historyStore) addUser(ctx context.Context, userID, displayName string) error {

@@ -21,4 +21,5 @@ RUN addgroup -g 1000 -S app && \
   mkdir -p /app/db && \
   chown -R app:app /app
 USER app
+EXPOSE 8080
 ENTRYPOINT ["/app/discord-wordle-bot"]

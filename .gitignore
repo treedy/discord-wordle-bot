@@ -32,3 +32,7 @@ wordle_history.db
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Config files
+config*.json
+!config.sample.json

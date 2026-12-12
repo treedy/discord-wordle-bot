@@ -38,7 +38,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: discord-wordle-bot
-          image: your-registry/discord-wordle-bot:latest
+          image: localhost:5001/discord-wordle-bot:latest
           imagePullPolicy: IfNotPresent
           args:
             - serve

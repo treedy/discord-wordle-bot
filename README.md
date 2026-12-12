@@ -125,3 +125,26 @@ docker run --rm -v "$PWD/config.json":/app/config.json discord-wordle-bot report
 ```
 
 The CLI exits with status `0` when it completes normally (including when there is nothing to post), `2` for configuration errors, and `1` for Discord/API runtime failures. It logs the resolved thread date and action taken so cron output is operationally useful.
+
+5. (Optional) Local Kubernetes development with Tilt
+
+> This didn't work with Podman (at least not without many work-arounds that made the configuration Podman-specific)
+
+With a local Kubernetes cluster and [Tilt](https://tilt.dev/) installed, copy `config.sample.json` to `config.json` (fill in `bot_token` and `channel_id`) and run:
+
+```bash
+tilt up
+```
+
+Tilt builds the Docker image from `Dockerfile`, applies `k8s/deployment.yaml`, populates `discord-wordle-bot-secret` from `config.json` (falling back to `k8s/discord-wordle-bot-secret.yaml` with a warning if `config.json` is absent), forwards the HTTP API to `http://localhost:8080`, and runs `go test ./...` on code changes. `k8s/cronjobs.yaml` is excluded from local dev.
+
+Optional Tiltfile flags (pass after `--`):
+- `--config-file=<path>`: Path to the local JSON config used for `discord-wordle-bot-secret` (default: `config.json`).
+- `--skip-secret`: Do not apply `discord-wordle-bot-secret` (use an existing cluster secret).
+- `--port=<port>`: Local port forwarded to container port `8080` (default: `8080`).
+
+Example:
+
+```bash
+tilt up -- --config-file=dev-config.json --port=9090
+```

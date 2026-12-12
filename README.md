@@ -44,14 +44,14 @@ Manage tracked users (new):
 Add a user to the persistent `users` table (creates or updates display name). Flags: `--id` (Discord user ID), `--name` (display name), and optional `--db-path` to point at a different SQLite file.
 
 ```bash
-./discord-wordle-bot add-user --id 155088535215407106 --name "Alice"
-./discord-wordle-bot add-user --id 408856373133180928 --name "Bob" --db-path /data/wordle_history.db
+./discord-wordle-bot add-user --id 123456789012345678 --name "Alice"
+./discord-wordle-bot add-user --id 012345678901234567 --name "Bob" --db-path /data/wordle_history.db
 ```
 
 Stop tracking a user with `remove-user`. It deletes the row from the `users` table but keeps their submission history. An unknown ID exits non-zero. If the ID is still in `tracked_user_ids` in `config.json`, a warning is logged because that list is the fallback when no users are stored.
 
 ```bash
-./discord-wordle-bot remove-user --id 155088535215407106
+./discord-wordle-bot remove-user --id 123456789012345678
 ```
 
 When running the other commands (`send-reminders`, `scan-history`, `report-stats`), the program now loads the list of tracked users from the `users` table in the configured (or `--db-path`) SQLite database. If the table is empty the CLI will fall back to the `tracked_user_ids` list in `config.json` for compatibility.
@@ -79,18 +79,18 @@ Start the REST HTTP server (single-instance, unauthenticated; deploy behind a pr
 
 HTTP endpoints (all JSON uses `snake_case`, strict request decoding with a 1 MiB body limit, and `{"error":"..."}` on errors):
 
-| Method & Path | Action | Success Status |
-| --- | --- | --- |
-| `POST /threads` | Create today's thread if missing | `201 Created` (created) / `200 OK` (already exists) |
-| `POST /reminders` | Send reminder for missing tracked users in today's thread | `201 Created` (`sent`) / `200 OK` (`skipped_complete` or `skipped_already_reminded`) |
-| `PUT /history/{date}` | Scan a day's (`YYYY-MM-DD`) thread history into SQLite | `200 OK` |
-| `GET /stats?period=...&date=...` | Compute period stats (`daily`, `weekly`, `monthly`, `yearly`) and rendered table | `200 OK` |
-| `POST /stats/reports` | Compute stats from `{"period","date"}` and post the report to Discord | `201 Created` |
-| `GET /users` | List tracked users stored in SQLite plus config fallback status | `200 OK` |
-| `PUT /users/{id}` | Upsert tracked user with `{"display_name":"..."}` | `200 OK` |
-| `DELETE /users/{id}` | Remove tracked user (retains submission history) | `200 OK` |
-| `GET /healthz` | Process liveness check | `200 OK` |
-| `GET /readyz` | SQLite readiness check | `200 OK` / `503 Service Unavailable` |
+| Method & Path                    | Action                                                                           | Success Status                                                                       |
+|----------------------------------|----------------------------------------------------------------------------------|--------------------------------------------------------------------------------------|
+| `POST /threads`                  | Create today's thread if missing                                                 | `201 Created` (created) / `200 OK` (already exists)                                  |
+| `POST /reminders`                | Send reminder for missing tracked users in today's thread                        | `201 Created` (`sent`) / `200 OK` (`skipped_complete` or `skipped_already_reminded`) |
+| `PUT /history/{date}`            | Scan a day's (`YYYY-MM-DD`) thread history into SQLite                           | `200 OK`                                                                             |
+| `GET /stats?period=...&date=...` | Compute period stats (`daily`, `weekly`, `monthly`, `yearly`) and rendered table | `200 OK`                                                                             |
+| `POST /stats/reports`            | Compute stats from `{"period","date"}` and post the report to Discord            | `201 Created`                                                                        |
+| `GET /users`                     | List tracked users stored in SQLite plus config fallback status                  | `200 OK`                                                                             |
+| `PUT /users/{id}`                | Upsert tracked user with `{"display_name":"..."}`                                | `200 OK`                                                                             |
+| `DELETE /users/{id}`             | Remove tracked user (retains submission history)                                 | `200 OK`                                                                             |
+| `GET /healthz`                   | Process liveness check                                                           | `200 OK`                                                                             |
+| `GET /readyz`                    | SQLite readiness check                                                           | `200 OK` / `503 Service Unavailable`                                                 |
 
 Error status mapping: `400` validation/JSON errors, `404` unknown route or missing thread/user, `405` unsupported method, `408` client canceled, `409` ambiguous history threads, `413` body exceeds 1 MiB, `502` Discord API failures, `500` database/internal errors, `503` database not ready, `504` request timeout (55s deadline).
 
@@ -103,8 +103,8 @@ curl -X PUT  http://localhost:8080/history/2026-04-18
 curl         "http://localhost:8080/stats?period=weekly&date=2026-04-18"
 curl -X POST http://localhost:8080/stats/reports -H 'Content-Type: application/json' -d '{"period":"weekly","date":"2026-04-18"}'
 curl         http://localhost:8080/users
-curl -X PUT  http://localhost:8080/users/155088535215407106 -H 'Content-Type: application/json' -d '{"display_name":"Alice"}'
-curl -X DELETE http://localhost:8080/users/155088535215407106
+curl -X PUT  http://localhost:8080/users/123456789012345678 -H 'Content-Type: application/json' -d '{"display_name":"Alice"}'
+curl -X DELETE http://localhost:8080/users/123456789012345678
 ```
 
 4. (Optional) Build and run with Docker
@@ -125,3 +125,26 @@ docker run --rm -v "$PWD/config.json":/app/config.json discord-wordle-bot report
 ```
 
 The CLI exits with status `0` when it completes normally (including when there is nothing to post), `2` for configuration errors, and `1` for Discord/API runtime failures. It logs the resolved thread date and action taken so cron output is operationally useful.
+
+5. (Optional) Local Kubernetes development with Tilt
+
+> This didn't work with Podman (at least not without many work-arounds that made the configuration Podman-specific)
+
+With a local Kubernetes cluster and [Tilt](https://tilt.dev/) installed, copy `config.sample.json` to `config.json` (fill in `bot_token` and `channel_id`) and run:
+
+```bash
+tilt up
+```
+
+Tilt builds the Docker image from `Dockerfile`, applies `k8s/deployment.yaml`, populates `discord-wordle-bot-secret` from `config.json` (falling back to `k8s/discord-wordle-bot-secret.yaml` with a warning if `config.json` is absent), forwards the HTTP API to `http://localhost:8080`, and runs `go test ./...` on code changes. `k8s/cronjobs.yaml` is excluded from local dev.
+
+Optional Tiltfile flags (pass after `--`):
+- `--config-file=<path>`: Path to the local JSON config used for `discord-wordle-bot-secret` (default: `config.json`).
+- `--skip-secret`: Do not apply `discord-wordle-bot-secret` (use an existing cluster secret).
+- `--port=<port>`: Local port forwarded to container port `8080` (default: `8080`).
+
+Example:
+
+```bash
+tilt up -- --config-file=dev-config.json --port=9090
+```

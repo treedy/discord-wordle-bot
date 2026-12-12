@@ -44,14 +44,14 @@ Manage tracked users (new):
 Add a user to the persistent `users` table (creates or updates display name). Flags: `--id` (Discord user ID), `--name` (display name), and optional `--db-path` to point at a different SQLite file.
 
 ```bash
-./discord-wordle-bot add-user --id 155088535215407106 --name "Alice"
-./discord-wordle-bot add-user --id 408856373133180928 --name "Bob" --db-path /data/wordle_history.db
+./discord-wordle-bot add-user --id 123456789012345678 --name "Alice"
+./discord-wordle-bot add-user --id 012345678901234567 --name "Bob" --db-path /data/wordle_history.db
 ```
 
 Stop tracking a user with `remove-user`. It deletes the row from the `users` table but keeps their submission history. An unknown ID exits non-zero. If the ID is still in `tracked_user_ids` in `config.json`, a warning is logged because that list is the fallback when no users are stored.
 
 ```bash
-./discord-wordle-bot remove-user --id 155088535215407106
+./discord-wordle-bot remove-user --id 123456789012345678
 ```
 
 When running the other commands (`send-reminders`, `scan-history`, `report-stats`), the program now loads the list of tracked users from the `users` table in the configured (or `--db-path`) SQLite database. If the table is empty the CLI will fall back to the `tracked_user_ids` list in `config.json` for compatibility.
@@ -103,8 +103,8 @@ curl -X PUT  http://localhost:8080/history/2026-04-18
 curl         "http://localhost:8080/stats?period=weekly&date=2026-04-18"
 curl -X POST http://localhost:8080/stats/reports -H 'Content-Type: application/json' -d '{"period":"weekly","date":"2026-04-18"}'
 curl         http://localhost:8080/users
-curl -X PUT  http://localhost:8080/users/155088535215407106 -H 'Content-Type: application/json' -d '{"display_name":"Alice"}'
-curl -X DELETE http://localhost:8080/users/155088535215407106
+curl -X PUT  http://localhost:8080/users/123456789012345678 -H 'Content-Type: application/json' -d '{"display_name":"Alice"}'
+curl -X DELETE http://localhost:8080/users/123456789012345678
 ```
 
 4. (Optional) Build and run with Docker

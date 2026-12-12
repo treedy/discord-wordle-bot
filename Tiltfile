@@ -56,9 +56,8 @@ if is_local_config_file and config_file not in non_code_ignore:
 
 # Build the bot image using the repository Dockerfile.
 # Image name matches k8s/deployment.yaml (your-registry/discord-wordle-bot:latest).
-#    'your-registry/discord-wordle-bot',
 docker_build(
-    'localhost:5001/discord-wordle-bot',
+    'your-registry/discord-wordle-bot',
     '.',
     dockerfile='Dockerfile',
     ignore=non_code_ignore + ['*_test.go'],

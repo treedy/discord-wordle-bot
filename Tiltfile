@@ -104,6 +104,7 @@ k8s_resource(
     port_forwards=['%d:8080' % local_port],
     objects=server_objects,
     links=[
+        link('http://localhost:%d/' % local_port, 'admin-ui'),
         link('http://localhost:%d/healthz' % local_port, 'healthz'),
         link('http://localhost:%d/readyz' % local_port, 'readyz'),
         link('http://localhost:%d/users' % local_port, 'users'),

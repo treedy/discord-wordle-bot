@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Discord Wordle Bot — Admin</title>
+  <link rel="stylesheet" href="ui/app.css">
+  <script src="ui/app.js" defer></script>
+</head>
+<body data-timezone="{{.Timezone}}" data-today="{{.Today}}" data-today-title="{{.TodayTitle}}">
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="wordle-mark" aria-hidden="true">
+          <span class="tile tile-green">W</span>
+          <span class="tile tile-yellow">O</span>
+          <span class="tile tile-gray">R</span>
+        </div>
+        <div>
+          <h1>Discord Wordle Bot</h1>
+          <p class="subtitle">
+            Today: <strong>{{.TodayTitle}}</strong> (<span class="mono">{{.Today}}</span>) · <span class="mono">{{.Timezone}}</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="health-bar" aria-label="Service health">
+        <span id="health-pill" class="pill pill-neutral" title="GET /healthz">
+          <span class="dot" aria-hidden="true"></span>
+          <span>Server: …</span>
+        </span>
+        <span id="ready-pill" class="pill pill-neutral" title="GET /readyz">
+          <span class="dot" aria-hidden="true"></span>
+          <span>Database: …</span>
+        </span>
+        <button id="refresh-health-btn" type="button" class="btn btn-ghost btn-sm" title="Refresh health status">
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <main class="dashboard">
+      <div class="grid-two">
+        <!-- Daily Actions -->
+        <section class="card" aria-labelledby="daily-actions-heading">
+          <div class="card-header">
+            <div>
+              <h2 id="daily-actions-heading">Daily Operations</h2>
+              <p class="card-desc">Run today's Discord actions for <strong>{{.TodayTitle}}</strong>.</p>
+            </div>
+          </div>
+
+          <div class="action-list">
+            <div class="action-row">
+              <div class="action-info">
+                <div class="action-title">Daily thread</div>
+                <div class="action-hint">Creates today's thread if missing (<span class="mono">POST /threads</span>).</div>
+              </div>
+              <button id="create-thread-btn" type="button" class="btn btn-primary">
+                Create Daily thread
+              </button>
+            </div>
+            <div id="thread-result" class="result-box" hidden aria-live="polite"></div>
+
+            <div class="divider"></div>
+
+            <div class="action-row">
+              <div class="action-info">
+                <div class="action-title">Reminder</div>
+                <div class="action-hint">Pings missing Tracked users once per day (<span class="mono">POST /reminders</span>).</div>
+              </div>
+              <button id="send-reminders-btn" type="button" class="btn btn-secondary">
+                Send Reminder
+              </button>
+            </div>
+            <div id="reminders-result" class="result-box" hidden aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- History Scan -->
+        <section class="card" aria-labelledby="history-scan-heading">
+          <div class="card-header">
+            <div>
+              <h2 id="history-scan-heading">History scan</h2>
+              <p class="card-desc">Archive a Daily thread's Submissions and Reminder into SQLite (<span class="mono">PUT /history/{date}</span>).</p>
+            </div>
+          </div>
+
+          <form id="scan-history-form" class="inline-form">
+            <div class="field">
+              <label for="scan-date">Date ({{.Timezone}})</label>
+              <div class="input-group">
+                <input id="scan-date" name="date" type="date" value="{{.Today}}" required>
+                <button id="scan-today-btn" type="button" class="btn btn-ghost btn-sm">Today</button>
+                <button id="scan-yesterday-btn" type="button" class="btn btn-ghost btn-sm">Yesterday</button>
+              </div>
+            </div>
+            <div class="form-actions">
+              <button id="scan-history-btn" type="submit" class="btn btn-primary">
+                Run History scan
+              </button>
+            </div>
+          </form>
+
+          <div id="scan-result" class="result-box" hidden aria-live="polite"></div>
+        </section>
+      </div>
+
+      <!-- Stats Report -->
+      <section class="card" aria-labelledby="stats-heading">
+        <div class="card-header card-header-wrap">
+          <div>
+            <h2 id="stats-heading">Stats report</h2>
+            <p class="card-desc">Compute metrics from recorded history (<span class="mono">GET /stats</span>) or post to Discord (<span class="mono">POST /stats/reports</span>).</p>
+          </div>
+          <div class="header-actions">
+            <button id="toggle-raw-stats-btn" type="button" class="btn btn-ghost btn-sm" aria-pressed="false" disabled>
+              Discord preview
+            </button>
+            <button id="post-stats-btn" type="button" class="btn btn-accent btn-sm">
+              Post to Discord
+            </button>
+          </div>
+        </div>
+
+        <form id="stats-form" class="toolbar">
+          <div class="field">
+            <label for="stats-period">Period</label>
+            <select id="stats-period" name="period">
+              <option value="daily">Daily</option>
+              <option value="weekly" selected>Weekly</option>
+              <option value="monthly">Monthly</option>
+              <option value="yearly">Yearly</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="stats-date">Reference date</label>
+            <input id="stats-date" name="date" type="date" value="{{.Today}}" required>
+          </div>
+
+          <div class="toolbar-submit">
+            <button id="load-stats-btn" type="submit" class="btn btn-primary">
+              Load Stats
+            </button>
+          </div>
+        </form>
+
+        <div id="stats-post-result" class="result-box" hidden aria-live="polite"></div>
+        <div id="stats-error" class="result-box result-error" hidden aria-live="polite"></div>
+
+        <div id="stats-meta" class="stats-meta" hidden>
+          <span id="stats-title" class="stats-title"></span>
+          <span id="stats-range" class="stats-range mono"></span>
+        </div>
+
+        <div id="stats-table-wrap" class="table-wrap" hidden>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tracked user</th>
+                <th class="num">Best</th>
+                <th class="num">Worst</th>
+                <th class="num">Avg</th>
+                <th class="num">Misses</th>
+                <th class="num">Adj. Avg</th>
+                <th class="num">Days Reminded</th>
+              </tr>
+            </thead>
+            <tbody id="stats-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="stats-empty" class="empty-state" hidden>
+          No stats available for this period.
+        </div>
+
+        <div id="stats-raw-wrap" class="raw-preview" hidden>
+          <div class="raw-preview-header">
+            <span>Discord monospace table</span>
+            <button id="copy-raw-stats-btn" type="button" class="btn btn-ghost btn-sm">Copy</button>
+          </div>
+          <pre id="stats-raw-pre"></pre>
+        </div>
+      </section>
+
+      <!-- Tracked Users -->
+      <section class="card" aria-labelledby="users-heading">
+        <div class="card-header card-header-wrap">
+          <div>
+            <h2 id="users-heading">Tracked users</h2>
+            <p class="card-desc">Manage users stored in SQLite (<span class="mono">GET/PUT/DELETE /users</span>). Removing a user retains past Submissions.</p>
+          </div>
+          <button id="refresh-users-btn" type="button" class="btn btn-ghost btn-sm">
+            Refresh
+          </button>
+        </div>
+
+        <div id="users-fallback-banner" class="banner banner-warn" hidden>
+          <div class="banner-title">Using config.json fallback</div>
+          <p class="banner-body">No Tracked users are stored in SQLite yet. The bot is falling back to <span class="mono">tracked_user_ids</span> from config:</p>
+          <div id="users-fallback-chips" class="chip-list"></div>
+        </div>
+
+        <form id="user-form" class="user-form">
+          <div class="field">
+            <label for="user-id-input">Discord User ID</label>
+            <input id="user-id-input" name="user_id" type="text" inputmode="numeric" pattern="[0-9]+" placeholder="123456789012345678" required>
+          </div>
+          <div class="field">
+            <label for="user-name-input">Display name</label>
+            <input id="user-name-input" name="display_name" type="text" placeholder="Alice" required>
+          </div>
+          <div class="user-form-actions">
+            <button id="save-user-btn" type="submit" class="btn btn-primary">Save user</button>
+            <button id="cancel-edit-btn" type="button" class="btn btn-ghost" hidden>Cancel</button>
+          </div>
+        </form>
+
+        <div id="users-status" class="result-box" hidden aria-live="polite"></div>
+
+        <div id="users-table-wrap" class="table-wrap" hidden>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Display name</th>
+                <th>Discord User ID</th>
+                <th class="actions-col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="users-empty" class="empty-state" hidden>
+          No Tracked users stored in SQLite.
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Accessible confirmation dialog -->
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <form method="dialog" class="dialog-content">
+      <h3 id="confirm-title">Confirm action</h3>
+      <p id="confirm-message"></p>
+      <div class="dialog-actions">
+        <button id="confirm-cancel-btn" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="confirm-ok-btn" type="button" class="btn btn-primary">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

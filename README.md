@@ -77,10 +77,11 @@ Start the REST HTTP server (single-instance, unauthenticated; deploy behind a pr
 ./discord-wordle-bot serve --config config.json --db-path wordle_history.db --addr :8080
 ```
 
-HTTP endpoints (all JSON uses `snake_case`, strict request decoding with a 1 MiB body limit, and `{"error":"..."}` on errors):
+HTTP endpoints (all JSON uses `snake_case`, strict request decoding with a 1 MiB body limit, and `{"error":"..."}` on errors). Opening `http://localhost:8080/` in a browser loads an embedded admin web UI for all endpoints (using relative API paths so it also works behind subpath reverse proxies):
 
 | Method & Path                    | Action                                                                           | Success Status                                                                       |
 |----------------------------------|----------------------------------------------------------------------------------|--------------------------------------------------------------------------------------|
+| `GET /`                          | Self-contained embedded admin web UI (works at `/` or subpath proxies)           | `200 OK`                                                                             |
 | `POST /threads`                  | Create today's thread if missing                                                 | `201 Created` (created) / `200 OK` (already exists)                                  |
 | `POST /reminders`                | Send reminder for missing tracked users in today's thread                        | `201 Created` (`sent`) / `200 OK` (`skipped_complete` or `skipped_already_reminded`) |
 | `PUT /history/{date}`            | Scan a day's (`YYYY-MM-DD`) thread history into SQLite                           | `200 OK`                                                                             |

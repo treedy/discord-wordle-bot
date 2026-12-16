@@ -81,7 +81,7 @@ HTTP endpoints (all JSON uses `snake_case`, strict request decoding with a 1 MiB
 
 | Method & Path                    | Action                                                                           | Success Status                                                                       |
 |----------------------------------|----------------------------------------------------------------------------------|--------------------------------------------------------------------------------------|
-| `GET /`                          | Embedded admin web UI (static assets at `GET /ui/app.css`, `GET /ui/app.js`)     | `200 OK`                                                                             |
+| `GET /`                          | Self-contained embedded admin web UI (works at `/` or subpath proxies)           | `200 OK`                                                                             |
 | `POST /threads`                  | Create today's thread if missing                                                 | `201 Created` (created) / `200 OK` (already exists)                                  |
 | `POST /reminders`                | Send reminder for missing tracked users in today's thread                        | `201 Created` (`sent`) / `200 OK` (`skipped_complete` or `skipped_already_reminded`) |
 | `PUT /history/{date}`            | Scan a day's (`YYYY-MM-DD`) thread history into SQLite                           | `200 OK`                                                                             |

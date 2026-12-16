@@ -1,19 +1,32 @@
 (() => {
   "use strict";
 
+  const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
   const bodyData = document.body.dataset;
   const botTimezone = bodyData.timezone || "UTC";
-  const botToday = bodyData.today || new Date().toISOString().slice(0, 10);
-  const botTodayTitle = bodyData.todayTitle || botToday;
+  const initialBotToday = bodyData.today || new Date().toISOString().slice(0, 10);
+  const initialBotTodayTitle = bodyData.todayTitle || initialBotToday;
+  const parsedServerNowMs = Number(bodyData.serverNowMs);
+  const serverClockOffsetMs = Number.isFinite(parsedServerNowMs) && parsedServerNowMs > 0
+    ? parsedServerNowMs - Date.now()
+    : 0;
 
   const state = {
     usersById: new Map(),
+    usingFallback: false,
+    fallbackUserIds: [],
     lastStats: null,
     editingUserId: null,
+    lastSyncedToday: initialBotToday,
   };
 
   // DOM references
   const els = {
+    todayTitle: document.getElementById("today-title"),
+    todayIso: document.getElementById("today-iso"),
+    dailyOpsTodayTitle: document.getElementById("daily-ops-today-title"),
+
     healthPill: document.getElementById("health-pill"),
     readyPill: document.getElementById("ready-pill"),
     refreshHealthBtn: document.getElementById("refresh-health-btn"),
@@ -50,7 +63,10 @@
 
     refreshUsersBtn: document.getElementById("refresh-users-btn"),
     usersFallbackBanner: document.getElementById("users-fallback-banner"),
+    usersFallbackTitle: document.getElementById("users-fallback-title"),
+    usersFallbackBody: document.getElementById("users-fallback-body"),
     usersFallbackChips: document.getElementById("users-fallback-chips"),
+    importFallbackBtn: document.getElementById("import-fallback-btn"),
     userForm: document.getElementById("user-form"),
     userIdInput: document.getElementById("user-id-input"),
     userNameInput: document.getElementById("user-name-input"),
@@ -69,6 +85,59 @@
   };
 
   // Helpers
+  function resolveApiPath(path) {
+    const pathname = window.location.pathname || "/";
+    const base = pathname.endsWith("/") ? pathname : `${pathname}/`;
+    return `${base}${path.replace(/^\/+/, "")}`;
+  }
+
+  function getBotToday(nowDate = new Date(Date.now() + serverClockOffsetMs)) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: botTimezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(nowDate);
+
+      let year = NaN;
+      let month = NaN;
+      let day = NaN;
+      for (const part of parts) {
+        if (part.type === "year") year = Number(part.value);
+        if (part.type === "month") month = Number(part.value);
+        if (part.type === "day") day = Number(part.value);
+      }
+
+      if (!Number.isNaN(year) && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        const iso = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+        const title = `${SHORT_MONTHS[month - 1]} ${day}`;
+        return { iso, title };
+      }
+    } catch {
+      // Fall back to server-rendered values if Intl does not recognize the timezone.
+    }
+    return { iso: initialBotToday, title: initialBotTodayTitle };
+  }
+
+  function syncBotTodayUI() {
+    const current = getBotToday();
+    if (els.todayTitle) els.todayTitle.textContent = current.title;
+    if (els.todayIso) els.todayIso.textContent = current.iso;
+    if (els.dailyOpsTodayTitle) els.dailyOpsTodayTitle.textContent = current.title;
+
+    if (current.iso !== state.lastSyncedToday) {
+      if (els.scanDate && els.scanDate.value === state.lastSyncedToday) {
+        els.scanDate.value = current.iso;
+      }
+      if (els.statsDate && els.statsDate.value === state.lastSyncedToday) {
+        els.statsDate.value = current.iso;
+      }
+      state.lastSyncedToday = current.iso;
+    }
+    return current;
+  }
+
   function shiftISODate(isoDate, deltaDays) {
     const parts = isoDate.split("-").map(Number);
     if (parts.length !== 3 || parts.some(Number.isNaN)) {
@@ -174,7 +243,7 @@
 
     let response;
     try {
-      response = await fetch(path, fetchOpts);
+      response = await fetch(resolveApiPath(path), fetchOpts);
     } catch (networkErr) {
       const err = new Error(`Network error: ${networkErr.message || "unable to reach server"}`);
       err.status = 0;
@@ -291,9 +360,10 @@
 
   // Daily thread
   async function handleCreateThread() {
+    const today = syncBotTodayUI();
     const confirmed = await confirmAction({
       title: "Create Daily thread",
-      message: `Create today's Daily thread (${botTodayTitle}, ${botToday}) in Discord if it does not already exist?`,
+      message: `Create today's Daily thread (${today.title}, ${today.iso}) in Discord if it does not already exist?`,
       confirmLabel: "Create thread",
     });
     if (!confirmed) return;
@@ -324,9 +394,10 @@
 
   // Send reminder
   async function handleSendReminders() {
+    const today = syncBotTodayUI();
     const confirmed = await confirmAction({
       title: "Send Reminder",
-      message: `Check today's Daily thread (${botTodayTitle}) and post a Reminder in Discord for any missing Tracked users?`,
+      message: `Check today's Daily thread (${today.title}, ${today.iso}) and post a Reminder in Discord for any missing Tracked users?`,
       confirmLabel: "Send Reminder",
     });
     if (!confirmed) return;
@@ -401,7 +472,6 @@
         details
       );
 
-      // Refresh stats view if one is loaded so newly scanned history reflects right away.
       if (state.lastStats) {
         loadStats({ silentPostReset: true });
       }
@@ -542,7 +612,6 @@
         els.copyRawStatsBtn.textContent = prev;
       }, 1500);
     } catch {
-      // Fallback: select the pre element
       const range = document.createRange();
       range.selectNodeContents(els.statsRawPre);
       const selection = window.getSelection();
@@ -552,6 +621,10 @@
   }
 
   // Tracked users
+  function getUnmigratedFallbackIds() {
+    return state.fallbackUserIds.filter((id) => !state.usersById.has(id));
+  }
+
   function resetUserForm() {
     state.editingUserId = null;
     els.userIdInput.value = "";
@@ -576,14 +649,41 @@
 
   function renderUsers(data) {
     const users = Array.isArray(data.users) ? data.users : [];
-    state.usersById = new Map(users.map((u) => [u.user_id, u.display_name]));
-
-    // Fallback banner
     const fallbackIds = Array.isArray(data.fallback_user_ids) ? data.fallback_user_ids : [];
-    if (data.using_fallback && fallbackIds.length > 0) {
+    state.usersById = new Map(users.map((u) => [u.user_id, u.display_name]));
+    state.usingFallback = Boolean(data.using_fallback);
+    state.fallbackUserIds = fallbackIds;
+
+    // Fallback / unmigrated config users banner
+    const unmigratedIds = getUnmigratedFallbackIds();
+    if (unmigratedIds.length > 0) {
       els.usersFallbackBanner.hidden = false;
+      els.usersFallbackBanner.className = state.usingFallback ? "banner banner-warn" : "banner banner-info";
+
+      if (state.usingFallback) {
+        els.usersFallbackTitle.textContent = "Using config.json fallback";
+        els.usersFallbackBody.replaceChildren(
+          "No Tracked users are stored in SQLite yet. The bot is falling back to ",
+          el("span", { className: "mono", text: "tracked_user_ids" }),
+          " from config. Saving a single user disables fallback for all other IDs below:"
+        );
+        els.importFallbackBtn.textContent = `Import all (${unmigratedIds.length})`;
+        els.importFallbackBtn.dataset.idleLabel = `Import all (${unmigratedIds.length})`;
+      } else {
+        els.usersFallbackTitle.textContent = "Config users not tracked in SQLite";
+        els.usersFallbackBody.replaceChildren(
+          "Because SQLite has Tracked users, ",
+          el("span", { className: "mono", text: "config.json" }),
+          " fallback is inactive. These ",
+          el("span", { className: "mono", text: "tracked_user_ids" }),
+          " are not currently tracked in Reminders, History scans, or Stats reports:"
+        );
+        els.importFallbackBtn.textContent = `Import remaining (${unmigratedIds.length})`;
+        els.importFallbackBtn.dataset.idleLabel = `Import remaining (${unmigratedIds.length})`;
+      }
+
       els.usersFallbackChips.replaceChildren();
-      for (const id of fallbackIds) {
+      for (const id of unmigratedIds) {
         const chip = el("button", {
           className: "chip-btn",
           text: `+ ${id}`,
@@ -652,11 +752,85 @@
     }
   }
 
+  async function handleImportFallbackUsers() {
+    const targets = getUnmigratedFallbackIds();
+    if (targets.length === 0) return;
+
+    const confirmed = await confirmAction({
+      title: "Import config.json users into SQLite",
+      message: `Import ${targets.length} Tracked user(s) from config.json into SQLite?\n\nIDs: ${targets.join(", ")}\n\nEach user's Discord User ID will be used as their initial display name so none are dropped. You can rename them afterwards with Edit.`,
+      confirmLabel: `Import ${targets.length} user(s)`,
+    });
+    if (!confirmed) return;
+
+    setBusy(els.importFallbackBtn, true, "Importing…");
+    const imported = [];
+    const failed = [];
+    try {
+      for (const id of targets) {
+        try {
+          await apiRequest(`users/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: { display_name: id },
+          });
+          imported.push(id);
+        } catch (err) {
+          failed.push(`${id}: ${err.message}`);
+        }
+      }
+
+      if (failed.length === 0) {
+        renderResultBox(
+          els.usersStatus,
+          "ok",
+          "Imported",
+          "green",
+          `Imported ${imported.length} Tracked user(s) from config.json`,
+          [kvLine("Imported IDs", imported.join(", "), true)]
+        );
+      } else {
+        const details = [];
+        if (imported.length > 0) {
+          details.push(kvLine("Imported", imported.join(", "), true));
+        }
+        details.push(kvLine("Failed", failed.join("; ")));
+        renderResultBox(
+          els.usersStatus,
+          "warn",
+          "Partial",
+          "yellow",
+          `Imported ${imported.length} of ${targets.length} config user(s)`,
+          details
+        );
+      }
+
+      await loadUsers();
+      if (state.lastStats) {
+        loadStats({ silentPostReset: true });
+      }
+    } finally {
+      setBusy(els.importFallbackBtn, false);
+    }
+  }
+
   async function handleSaveUser(event) {
     event.preventDefault();
     const userId = els.userIdInput.value.trim();
     const displayName = els.userNameInput.value.trim();
     if (!userId || !displayName) return;
+
+    if (state.usingFallback) {
+      const droppedFallbackIds = state.fallbackUserIds.filter((id) => id !== userId);
+      if (droppedFallbackIds.length > 0) {
+        const confirmed = await confirmAction({
+          title: "Disable config.json fallback?",
+          message: `Saving this first Tracked user in SQLite disables config.json fallback.\n\n${droppedFallbackIds.length} other config user(s) will stop being tracked in Reminders, History scans, and Stats reports until added to SQLite:\n${droppedFallbackIds.join(", ")}\n\nTip: Cancel and use "Import all" to keep tracking everyone.`,
+          confirmLabel: "Save only this user",
+          danger: true,
+        });
+        if (!confirmed) return;
+      }
+    }
 
     const wasEditing = state.editingUserId === userId;
     setBusy(els.saveUserBtn, true, "Saving…");
@@ -732,10 +906,12 @@
   els.sendRemindersBtn.addEventListener("click", handleSendReminders);
 
   els.scanTodayBtn.addEventListener("click", () => {
-    els.scanDate.value = botToday;
+    const today = syncBotTodayUI();
+    els.scanDate.value = today.iso;
   });
   els.scanYesterdayBtn.addEventListener("click", () => {
-    els.scanDate.value = shiftISODate(botToday, -1);
+    const today = syncBotTodayUI();
+    els.scanDate.value = shiftISODate(today.iso, -1);
   });
   els.scanForm.addEventListener("submit", handleScanHistory);
 
@@ -748,10 +924,19 @@
   els.copyRawStatsBtn.addEventListener("click", handleCopyRawStats);
 
   els.refreshUsersBtn.addEventListener("click", loadUsers);
+  els.importFallbackBtn.addEventListener("click", handleImportFallbackUsers);
   els.userForm.addEventListener("submit", handleSaveUser);
   els.cancelEditBtn.addEventListener("click", resetUserForm);
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      syncBotTodayUI();
+    }
+  });
+  window.setInterval(syncBotTodayUI, 30 * 1000);
+
   // Initial load
+  syncBotTodayUI();
   Promise.all([refreshHealth(), loadUsers()]).then(() => {
     loadStats();
   });

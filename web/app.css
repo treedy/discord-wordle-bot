@@ -566,10 +566,23 @@ select:focus {
   background: var(--wordle-yellow-soft);
 }
 
+.banner-info {
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
+}
+
+.banner-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
 .banner-title {
   font-weight: 700;
   font-size: 13px;
-  margin-bottom: 2px;
 }
 
 .banner-body {

@@ -122,8 +122,6 @@ func (s *apiServer) releaseDiscordWrite() {
 func (s *apiServer) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleAdminUI)
-	mux.HandleFunc("GET /ui/app.css", s.handleAdminUIAsset("web/app.css", "text/css; charset=utf-8"))
-	mux.HandleFunc("GET /ui/app.js", s.handleAdminUIAsset("web/app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("POST /threads", s.handleCreateThread)
 	mux.HandleFunc("POST /reminders", s.handleSendReminders)
 	mux.HandleFunc("PUT /history/{date}", s.handleScanHistory)

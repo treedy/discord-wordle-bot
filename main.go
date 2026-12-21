@@ -80,10 +80,8 @@ var (
 	submissionPattern = regexp.MustCompile(`(?i)^\s*(Wordle|Scoredle)`)
 	reminderPattern   = regexp.MustCompile(`(?i)^\s*Reminder:`)
 	scanDatePattern   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	newDiscordSession = func(botToken string) (*discordgo.Session, error) {
-		return discordgo.New("Bot " + botToken)
-	}
-	currentUserFn = func(s *discordgo.Session) (*discordgo.User, error) {
+	newDiscordSession = defaultNewDiscordSession
+	currentUserFn     = func(s *discordgo.Session) (*discordgo.User, error) {
 		return s.User("@me")
 	}
 	listActiveThreadsFn   = listActiveThreads

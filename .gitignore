@@ -3,6 +3,7 @@
 #
 # Binaries for programs and plugins
 discord-wordle-bot
+/mock-discord
 *.exe
 *.exe~
 *.dll

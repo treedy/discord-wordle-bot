@@ -11,6 +11,7 @@ LICENSE
 config.json
 config.sample.json
 discord-wordle-bot
+/mock-discord
 *.db
 *.db-shm
 *.db-wal

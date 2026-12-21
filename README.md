@@ -151,6 +151,9 @@ Example:
 ```bash
 tilt up -- --config-file=dev-config.json --port=9090
 tilt up -- --mock-discord
+
+# Run both
+DISCORD_API_BASE_URL=http://127.0.0.1:8081 tilt up -- --config-file=./dev-config.json --mock-discord
 ```
 
 6. Testing & Local Mock Discord Server

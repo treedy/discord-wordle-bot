@@ -143,9 +143,36 @@ Optional Tiltfile flags (pass after `--`):
 - `--config-file=<path>`: Path to the local JSON config used for `discord-wordle-bot-secret` (default: `config.json`).
 - `--skip-secret`: Do not apply `discord-wordle-bot-secret` (use an existing cluster secret).
 - `--port=<port>`: Local port forwarded to container port `8080` (default: `8080`).
+- `--mock-discord`: Deploy the in-repo mock Discord REST server (`k8s/mock-discord.yaml`), set `DISCORD_API_BASE_URL=http://mock-discord:8081` on the bot server, and auto-generate a matching mock `config.json` Secret (unless `--config-file` or `--skip-secret` is passed).
+- `--mock-discord-port=<port>`: Local port forwarded to `mock-discord` port `8081` when `--mock-discord` is enabled (default: `8081`).
 
 Example:
 
 ```bash
 tilt up -- --config-file=dev-config.json --port=9090
+tilt up -- --mock-discord
 ```
+
+6. Testing & Local Mock Discord Server
+
+Run all unit and integration tests (including the in-process mock Discord HTTP server tests and compiled-binary smoke test; use `-short` to skip the binary build):
+
+```bash
+go test ./...
+go test -race ./...
+```
+
+You can also run the standalone mock Discord REST server locally and point any bot CLI command or `serve` at it via `DISCORD_API_BASE_URL`:
+
+```bash
+go run ./cmd/mock-discord --addr :8081 --bot-token mock-dev-bot-token --channel-id 100000000000000001
+DISCORD_API_BASE_URL=http://127.0.0.1:8081 ./discord-wordle-bot serve --config config.json --addr :8080
+```
+
+Mock server flags (`--addr`, `--bot-token`, `--channel-id`, `--channel-name`, `--seed`) also accept `MOCK_DISCORD_*` environment variables. Control routes on the mock server support inspecting and seeding state during local development:
+- `GET /_mock/state` — inspect channels, threads, messages, and request count
+- `GET /_mock/messages/{channelID}` — list messages in a channel or thread (chronological order)
+- `POST /_mock/channels` — create/upsert a parent channel
+- `POST /_mock/threads` — seed an active or archived thread (generates a real snowflake from `created_at` if `id` is omitted)
+- `POST /_mock/messages` — seed a user or bot message (including replies via `reply_to_message_id`)
+- `POST /_mock/reset` — reset mutable threads/messages back to initial seed state

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -592,6 +593,9 @@ func runServeWithContext(ctx context.Context, cfgPath, dbPath, addr string, stdo
 	if err != nil {
 		errorLogger.Printf("failed to create discord session: %v", err)
 		return exitRuntimeError
+	}
+	if rawBaseURL := strings.TrimSpace(os.Getenv(discordAPIBaseURLEnv)); rawBaseURL != "" {
+		infoLogger.Printf("WARNING: overriding Discord API base URL via %s=%s", discordAPIBaseURLEnv, rawBaseURL)
 	}
 	configureDiscordSessionTimeout(dg, defaultDiscordHTTPTimeout)
 

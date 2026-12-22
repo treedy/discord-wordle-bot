@@ -26,12 +26,28 @@ config.define_string(
     args=False,
     usage='Local port forwarded to mock-discord port 8081 when --mock-discord is enabled (default: 8081)',
 )
+config.define_string(
+    'registry',
+    args=False,
+    usage='Target container registry (or registry/namespace) for the manual push-image task; falls back to IMAGE_REGISTRY',
+)
+config.define_string(
+    'image-tag',
+    args=False,
+    usage='Override image tag for the manual push-image task (default: YYYY-MM-DD-<short-git-sha>); falls back to IMAGE_TAG',
+)
 cfg = config.parse()
 
 config_file_explicit = 'config-file' in cfg
 config_file = cfg.get('config-file', 'config.json')
 skip_secret = cfg.get('skip-secret', False)
 mock_discord = cfg.get('mock-discord', False)
+
+registry_explicit = 'registry' in cfg
+image_registry = cfg.get('registry', '') if registry_explicit else os.environ.get('IMAGE_REGISTRY', '')
+
+image_tag_explicit = 'image-tag' in cfg
+image_tag = cfg.get('image-tag', '') if image_tag_explicit else os.environ.get('IMAGE_TAG', '')
 
 local_port_str = cfg.get('port', '8080')
 if not local_port_str.isdigit() or int(local_port_str) < 1 or int(local_port_str) > 65535:
@@ -53,6 +69,7 @@ non_code_ignore = [
     'k8s',
     'docs',
     'assets',
+    'scripts',
     'README.md',
     'AGENTS.md',
     'GLOSSARY.md',
@@ -219,4 +236,22 @@ local_resource(
     deps=['.'],
     ignore=non_code_ignore + ['Dockerfile', '.dockerignore'],
     labels=['tests'],
+)
+
+# Manual task to build and push the discord-wordle-bot image to a configured registry.
+# Validation happens inside scripts/push-image.sh when triggered, so normal `tilt up`
+# dev loops do not fail when no registry is configured.
+# Trigger from the Tilt UI or via: tilt trigger push-image
+push_image_cmd = ['./scripts/push-image.sh']
+if registry_explicit or image_registry.strip():
+    push_image_cmd += ['--registry', image_registry]
+if image_tag_explicit or image_tag.strip():
+    push_image_cmd += ['--tag', image_tag]
+
+local_resource(
+    'push-image',
+    cmd=push_image_cmd,
+    auto_init=False,
+    trigger_mode=TRIGGER_MODE_MANUAL,
+    labels=['release'],
 )

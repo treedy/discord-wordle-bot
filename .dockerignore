@@ -4,6 +4,7 @@ Tiltfile
 k8s/
 docs/
 assets/
+scripts/
 README.md
 AGENTS.md
 GLOSSARY.md

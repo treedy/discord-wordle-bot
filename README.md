@@ -145,6 +145,8 @@ Optional Tiltfile flags (pass after `--`):
 - `--port=<port>`: Local port forwarded to container port `8080` (default: `8080`).
 - `--mock-discord`: Deploy the in-repo mock Discord REST server (`k8s/mock-discord.yaml`), set `DISCORD_API_BASE_URL=http://mock-discord:8081` on the bot server, and auto-generate a matching mock `config.json` Secret (unless `--config-file` or `--skip-secret` is passed).
 - `--mock-discord-port=<port>`: Local port forwarded to `mock-discord` port `8081` when `--mock-discord` is enabled (default: `8081`).
+- `--registry=<registry>`: Target container registry (or registry/namespace, e.g. `ghcr.io/<owner>`, `localhost:5001`, `docker.io/<user>`) for the manual `push-image` task. Falls back to `IMAGE_REGISTRY`.
+- `--image-tag=<tag>`: Override the tag pushed by `push-image` (default: `YYYY-MM-DD-<short-git-sha>` in UTC). Falls back to `IMAGE_TAG`.
 
 Example:
 
@@ -156,13 +158,42 @@ tilt up -- --mock-discord
 DISCORD_API_BASE_URL=http://127.0.0.1:8081 tilt up -- --config-file=./dev-config.json --mock-discord
 ```
 
+Pushing the container image from Tilt:
+
+The Tiltfile includes a manual `push-image` resource (`auto_init=False`, `TRIGGER_MODE_MANUAL`) that builds `Dockerfile` (defaulting to `--platform linux/amd64` to match the `GOARCH=amd64` binary) and pushes `<registry>/discord-wordle-bot:<tag>`. Running `tilt up` without a registry still works normally; registry validation runs only when `push-image` is triggered.
+
+- Authenticate Docker to your target registry if required (not needed for the local kind registry `localhost:5001` created by `./kind-with-registry.sh`):
+
+```bash
+docker login ghcr.io
+```
+
+- Start Tilt with a target registry via `--registry` or `IMAGE_REGISTRY` (and optional `--image-tag` / `IMAGE_TAG` override):
+
+```bash
+tilt up -- --registry=ghcr.io/<owner>
+# Or via environment variable:
+IMAGE_REGISTRY=ghcr.io/<owner> tilt up
+# Or with an explicit tag override:
+tilt up -- --registry=ghcr.io/<owner> --image-tag=2026-12-22-01
+```
+
+- Trigger the push from the Tilt UI (click the trigger button on `push-image`) or from the CLI:
+
+```bash
+tilt trigger push-image
+```
+
+By default, the tag is computed dynamically at trigger time in `YYYY-MM-DD-<short-git-sha>` format (UTC date + short `HEAD` commit SHA, or a unique UTC timestamp+PID fallback when Git is unavailable), so new commits during a `tilt up` session automatically receive an updated tag. Pushing the same commit again on the same day overwrites that tag unless you pass `--image-tag` / `IMAGE_TAG`. When complete, the task prints the full pushed image reference (for example, `Pushed image: ghcr.io/<owner>/discord-wordle-bot:2026-12-22-a1b2c3d`). You can also invoke `./scripts/push-image.sh --registry <registry> [--tag <tag>]` directly outside of Tilt.
+
 6. Testing & Local Mock Discord Server
 
-Run all unit and integration tests (including the in-process mock Discord HTTP server tests and compiled-binary smoke test; use `-short` to skip the binary build):
+Run all unit and integration tests (including the in-process mock Discord HTTP server tests and compiled-binary smoke test; use `-short` to skip the binary build), plus the image-push script tests:
 
 ```bash
 go test ./...
 go test -race ./...
+./scripts/push-image_test.sh
 ```
 
 You can also run the standalone mock Discord REST server locally and point any bot CLI command or `serve` at it via `DISCORD_API_BASE_URL`:

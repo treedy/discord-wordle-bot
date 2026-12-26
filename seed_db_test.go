@@ -339,7 +339,7 @@ func TestSeedDBResetWipesAndReseedsOpenWALStoreAndAPI(t *testing.T) {
 
 	// Verify daily/weekly/monthly/yearly /stats reflect only the freshly seeded dataset.
 	for _, period := range supportedReportPeriods {
-		req := httptest.NewRequest(http.MethodGet, "/stats?period="+string(period)+"&date=2026-12-26", nil)
+		req := httptest.NewRequest(http.MethodGet, "/stats?period="+period+"&date=2026-12-26", nil)
 		rec := httptest.NewRecorder()
 		api.routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {

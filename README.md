@@ -188,15 +188,19 @@ By default, the tag is computed dynamically at trigger time in `YYYY-MM-DD-<shor
 
 Seeding the local test database from Tilt:
 
-The Tiltfile includes a manual `seed-db` resource (`auto_init=False`, `TRIGGER_MODE_MANUAL`) so `tilt up` never modifies your database automatically. When triggered, `./scripts/seed-db.sh` reads `timezone` from `/app/config.json` inside the running `discord-wordle-bot-server` pod (falling back to `America/New_York`) and uses `sqlite3` (`PRAGMA busy_timeout=5000` inside `BEGIN IMMEDIATE ... COMMIT` over WAL mode) to insert 5 fake Tracked users (`123456789012345678`, `234567890123456789`, `345678901234567890`, `456789012345678901`, `567890123456789012`) and a deterministic 45-day rolling window of Submissions (scores `1`–`6`, `X/6`, and missing `-1`) and Reminders ending today. All inserts use `ON CONFLICT DO NOTHING`, preserving any existing users, submissions, or reminders.
+The Tiltfile includes two manual database tasks (`auto_init=False`, `TRIGGER_MODE_MANUAL`) so `tilt up` never modifies your database automatically. Both read `timezone` from `/app/config.json` inside the running `discord-wordle-bot-server` pod (falling back to `America/New_York`) and run `sqlite3` (`PRAGMA busy_timeout=5000` inside `BEGIN IMMEDIATE ... COMMIT` over WAL mode) without restarting the pod to populate 5 fake Tracked users (`123456789012345678`, `234567890123456789`, `345678901234567890`, `456789012345678901`, `567890123456789012`) and a deterministic 45-day rolling window of Submissions (scores `1`–`6`, `X/6`, and missing `-1`) and Reminders ending today:
 
-- Trigger from the Tilt UI (click the trigger button on `seed-db`) or from the CLI:
+- `seed-db`: insert-only mode (`ON CONFLICT DO NOTHING`), preserving any existing users, submissions, or reminders.
+- `seed-db-reset`: reset mode (`--reset`), deleting all rows from `submissions`, `reminders`, and `users` and reinserting the fresh 45-day test dataset in a single transaction.
+
+- Trigger from the Tilt UI (click the trigger button on `seed-db` or `seed-db-reset`) or from the CLI:
 
 ```bash
 tilt trigger seed-db
+tilt trigger seed-db-reset
 ```
 
-You can also invoke `./scripts/seed-db.sh` directly (run `./scripts/seed-db.sh --help` for `--namespace`, `--deployment`, `--db-path`, `--timezone`, `--today`, and `--print-sql` options).
+You can also invoke `./scripts/seed-db.sh` directly (pass `--reset` to wipe and reseed, or run `./scripts/seed-db.sh --help` for `--namespace`, `--deployment`, `--db-path`, `--timezone`, `--today`, and `--print-sql` options).
 
 6. Testing & Local Mock Discord Server
 

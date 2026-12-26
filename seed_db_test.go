@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -10,14 +13,20 @@ import (
 	"time"
 )
 
-func generateSeedSQLForTest(t *testing.T, timezone, today string) string {
+func generateSeedSQLForTest(t *testing.T, timezone, today string, reset bool) string {
 	t.Helper()
 
-	cmd := exec.Command("sh", filepath.Join("scripts", "seed-db.sh"),
+	args := []string{
+		filepath.Join("scripts", "seed-db.sh"),
 		"--print-sql",
 		"--timezone", timezone,
 		"--today", today,
-	)
+	}
+	if reset {
+		args = append(args, "--reset")
+	}
+
+	cmd := exec.Command("sh", args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -54,7 +63,7 @@ func TestSeedDBSQLIsCompatibleWithHistoryStoreAndStatsReports(t *testing.T) {
 			}
 			defer store.Close()
 
-			seedSQL := generateSeedSQLForTest(t, "America/New_York", dateStr)
+			seedSQL := generateSeedSQLForTest(t, "America/New_York", dateStr, false)
 			if _, err := store.db.ExecContext(ctx, seedSQL); err != nil {
 				t.Fatalf("execute seed SQL error = %v", err)
 			}
@@ -176,7 +185,7 @@ func TestSeedDBPreservesExistingHistoryStoreRows(t *testing.T) {
 		t.Fatalf("writeScanHistory() error = %v", err)
 	}
 
-	seedSQL := generateSeedSQLForTest(t, "America/New_York", "2026-12-26")
+	seedSQL := generateSeedSQLForTest(t, "America/New_York", "2026-12-26", false)
 	if _, err := store.db.ExecContext(ctx, seedSQL); err != nil {
 		t.Fatalf("execute seed SQL error = %v", err)
 	}
@@ -204,5 +213,155 @@ func TestSeedDBPreservesExistingHistoryStoreRows(t *testing.T) {
 	}
 	if remindedAt != "2026-12-26T17:00:00Z" {
 		t.Fatalf("preserved reminded_at = %q, want %q", remindedAt, "2026-12-26T17:00:00Z")
+	}
+}
+
+func TestSeedDBResetWipesAndReseedsOpenWALStoreAndAPI(t *testing.T) {
+	ctx := context.Background()
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation() error = %v", err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "wordle_history.db")
+	store, err := openHistoryStore(dbPath)
+	if err != nil {
+		t.Fatalf("openHistoryStore() error = %v", err)
+	}
+	defer store.Close()
+
+	cfg := &Config{
+		BotToken:       "secret-token",
+		ChannelID:      "123456789012345678",
+		TrackedUserIDs: []string{"999999999999999999"},
+		StarterPrompt:  defaultStarterPrompt,
+		Timezone:       "America/New_York",
+		Location:       loc,
+	}
+	fixedNow := time.Date(2026, time.December, 26, 19, 30, 0, 0, time.UTC)
+	api := newAPIServer(cfg, store, nil, func() time.Time { return fixedNow }, nil, nil)
+
+	// Populate existing users, in-window scanned history, and out-of-window rows.
+	if err := store.addUser(ctx, "123456789012345678", "Existing Alice"); err != nil {
+		t.Fatalf("addUser(Existing Alice) error = %v", err)
+	}
+	if err := store.addUser(ctx, "999999999999999999", "Zoe"); err != nil {
+		t.Fatalf("addUser(Zoe) error = %v", err)
+	}
+	inWindowDate, err := parseScanDate("2026-12-26", loc)
+	if err != nil {
+		t.Fatalf("parseScanDate(inWindow) error = %v", err)
+	}
+	outWindowDate, err := parseScanDate("2026-01-01", loc)
+	if err != nil {
+		t.Fatalf("parseScanDate(outWindow) error = %v", err)
+	}
+	existingSubAt := time.Date(2026, time.December, 26, 11, 0, 0, 0, time.UTC)
+	existingRemAt := time.Date(2026, time.December, 26, 17, 0, 0, 0, time.UTC)
+	if err := store.writeScanHistory(ctx, []historySubmissionRecord{{
+		ThreadDate:  inWindowDate,
+		UserID:      "123456789012345678",
+		Guesses:     1,
+		SubmittedAt: &existingSubAt,
+		Source:      "tracked-submission",
+	}}, historyReminderRecord{
+		ThreadDate: inWindowDate,
+		RemindedAt: &existingRemAt,
+	}); err != nil {
+		t.Fatalf("writeScanHistory(inWindow) error = %v", err)
+	}
+	outSubAt := time.Date(2026, time.January, 1, 14, 0, 0, 0, time.UTC)
+	if err := store.writeScanHistory(ctx, []historySubmissionRecord{{
+		ThreadDate:  outWindowDate,
+		UserID:      "999999999999999999",
+		Guesses:     2,
+		SubmittedAt: &outSubAt,
+		Source:      "tracked-submission",
+	}}, historyReminderRecord{
+		ThreadDate: outWindowDate,
+	}); err != nil {
+		t.Fatalf("writeScanHistory(outWindow) error = %v", err)
+	}
+
+	// Execute reset SQL from a separate SQLite connection while the server store stays open (WAL mode).
+	resetSQL := generateSeedSQLForTest(t, "America/New_York", "2026-12-26", true)
+	externalDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open(external) error = %v", err)
+	}
+	defer externalDB.Close()
+	if _, err := externalDB.ExecContext(ctx, resetSQL); err != nil {
+		t.Fatalf("execute reset seed SQL over WAL error = %v", err)
+	}
+
+	// Verify /users reflects only the 5 seeded users with fresh display names.
+	usersReq := httptest.NewRequest(http.MethodGet, "/users", nil)
+	usersRec := httptest.NewRecorder()
+	api.routes().ServeHTTP(usersRec, usersReq)
+	if usersRec.Code != http.StatusOK {
+		t.Fatalf("GET /users status = %d, want 200 (body=%q)", usersRec.Code, usersRec.Body.String())
+	}
+	var gotUsers listUsersResponse
+	decodeJSONResponse(t, usersRec, &gotUsers)
+	if gotUsers.UsingFallback {
+		t.Fatal("GET /users using_fallback = true, want false after reset")
+	}
+	wantUsers := []userResponse{
+		{UserID: "123456789012345678", DisplayName: "Alice"},
+		{UserID: "234567890123456789", DisplayName: "Bob"},
+		{UserID: "345678901234567890", DisplayName: "Carol"},
+		{UserID: "456789012345678901", DisplayName: "Dave"},
+		{UserID: "567890123456789012", DisplayName: "Eve"},
+	}
+	if len(gotUsers.Users) != len(wantUsers) {
+		t.Fatalf("GET /users count = %d, want %d (%+v)", len(gotUsers.Users), len(wantUsers), gotUsers.Users)
+	}
+	for i, want := range wantUsers {
+		if gotUsers.Users[i] != want {
+			t.Fatalf("GET /users[%d] = %+v, want %+v", i, gotUsers.Users[i], want)
+		}
+	}
+
+	// Verify out-of-window date 2026-01-01 was wiped (no solved submissions remain).
+	oldStatsReq := httptest.NewRequest(http.MethodGet, "/stats?period=daily&date=2026-01-01", nil)
+	oldStatsRec := httptest.NewRecorder()
+	api.routes().ServeHTTP(oldStatsRec, oldStatsReq)
+	if oldStatsRec.Code != http.StatusOK {
+		t.Fatalf("GET /stats(2026-01-01) status = %d, want 200", oldStatsRec.Code)
+	}
+	var oldReport statsReportResult
+	decodeJSONResponse(t, oldStatsRec, &oldReport)
+	for _, u := range oldReport.Users {
+		if u.Best != nil || u.Worst != nil || u.Avg != nil || u.Misses != 0 || u.DaysReminded != 0 {
+			t.Fatalf("expected wiped stats for 2026-01-01, got %+v", u)
+		}
+	}
+
+	// Verify daily/weekly/monthly/yearly /stats reflect only the freshly seeded dataset.
+	for _, period := range supportedReportPeriods {
+		req := httptest.NewRequest(http.MethodGet, "/stats?period="+string(period)+"&date=2026-12-26", nil)
+		rec := httptest.NewRecorder()
+		api.routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /stats(%s) status = %d, want 200 (body=%q)", period, rec.Code, rec.Body.String())
+		}
+		var report statsReportResult
+		decodeJSONResponse(t, rec, &report)
+		if len(report.Users) != 5 {
+			t.Fatalf("GET /stats(%s) users = %d, want 5", period, len(report.Users))
+		}
+		if strings.Contains(report.Table, "Zoe") || strings.Contains(report.Table, "Existing Alice") {
+			t.Fatalf("GET /stats(%s) table still contains pre-reset user:\n%s", period, report.Table)
+		}
+		// Alice's pre-reset daily score was 1; freshly seeded 2026-12-26 score is 3.
+		if period == reportPeriodDaily {
+			for _, u := range report.Users {
+				if u.UserID == "123456789012345678" {
+					if u.Best == nil || *u.Best != 3 || u.DaysReminded != 1 {
+						t.Fatalf("daily Alice after reset = %+v, want Best=3 DaysReminded=1", u)
+					}
+				}
+			}
+		}
 	}
 }

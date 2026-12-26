@@ -172,9 +172,10 @@ run_expect_fail() {
   fi
 }
 
-# 1. --help exits 0 and prints Usage
+# 1. --help exits 0 and prints Usage including --reset
 if run_expect_ok "help-flag" "${SEED_SCRIPT}" --help; then
-  if assert_contains "$LAST_OUT" "Usage:" "help-flag"; then
+  if assert_contains "$LAST_OUT" "Usage:" "help-flag" \
+    && assert_contains "$LAST_OUT" "--reset" "help-flag-reset"; then
     PASS_COUNT=$((PASS_COUNT + 1))
   fi
 fi
@@ -391,6 +392,153 @@ if run_expect_ok "tz-relative-today" env PATH="${STUB_BIN}:${PATH}" "${SEED_SCRI
   if assert_contains "$LAST_OUT" "timezone=Pacific/Honolulu" "tz-relative-name" \
     && assert_contains "$LAST_OUT" "window_end=${expected_honolulu_today}" "tz-relative-today"; then
     PASS_COUNT=$((PASS_COUNT + 1))
+  fi
+fi
+
+# 14. --print-sql without --reset omits DELETE statements; with --reset emits DELETEs inside BEGIN IMMEDIATE ... COMMIT
+if run_expect_ok "print-sql-no-reset" "${SEED_SCRIPT}" --print-sql --timezone America/New_York --today 2026-12-26; then
+  case "$LAST_OUT" in
+    *"DELETE FROM"*)
+      echo "FAIL [print-sql-no-reset]: insert-only SQL must not contain DELETE FROM" >&2
+      FAIL_COUNT=$((FAIL_COUNT + 1))
+      ;;
+    *)
+      PASS_COUNT=$((PASS_COUNT + 1))
+      ;;
+  esac
+fi
+
+if run_expect_ok "print-sql-reset" "${SEED_SCRIPT}" --print-sql --reset --timezone America/New_York --today 2026-12-26; then
+  if assert_contains "$LAST_OUT" "PRAGMA busy_timeout=5000;" "reset-sql-busy-timeout" \
+    && assert_contains "$LAST_OUT" "PRAGMA journal_mode=WAL;" "reset-sql-wal" \
+    && assert_contains "$LAST_OUT" "BEGIN IMMEDIATE;" "reset-sql-begin" \
+    && assert_contains "$LAST_OUT" "DELETE FROM submissions;" "reset-sql-del-sub" \
+    && assert_contains "$LAST_OUT" "DELETE FROM reminders;" "reset-sql-del-rem" \
+    && assert_contains "$LAST_OUT" "DELETE FROM users;" "reset-sql-del-users" \
+    && assert_contains "$LAST_OUT" "COMMIT;" "reset-sql-commit"; then
+    if python3 - "${LAST_OUT}" <<'PY'
+import sys
+sql = sys.argv[1]
+begin_idx = sql.index("BEGIN IMMEDIATE;")
+del_sub_idx = sql.index("DELETE FROM submissions;")
+del_rem_idx = sql.index("DELETE FROM reminders;")
+del_usr_idx = sql.index("DELETE FROM users;")
+ins_idx = sql.index("INSERT INTO users")
+commit_idx = sql.index("COMMIT;")
+assert begin_idx < del_sub_idx < ins_idx < commit_idx
+assert begin_idx < del_rem_idx < ins_idx < commit_idx
+assert begin_idx < del_usr_idx < ins_idx < commit_idx
+PY
+    then
+      PASS_COUNT=$((PASS_COUNT + 1))
+    else
+      echo "FAIL [print-sql-reset]: DELETE statements not ordered inside BEGIN IMMEDIATE ... COMMIT before INSERTs" >&2
+      FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+  fi
+fi
+
+# 15. --reset wipes all existing rows (extra users, custom names, scanned submissions/reminders, out-of-window rows) and reseeds fresh dataset over WAL mode
+reset_stubs
+python3 - "${TEST_DB}" <<'PY'
+import sqlite3
+import sys
+
+conn = sqlite3.connect(sys.argv[1])
+conn.executescript(
+    """
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE users (
+      user_id TEXT NOT NULL CHECK(user_id <> ''),
+      display_name TEXT NOT NULL CHECK(display_name <> ''),
+      PRIMARY KEY (user_id)
+    );
+    CREATE TABLE submissions (
+      thread_date TEXT NOT NULL CHECK(thread_date <> ''),
+      user_id TEXT NOT NULL CHECK(user_id <> ''),
+      guesses INTEGER NOT NULL CHECK(guesses >= -1),
+      submitted_at TEXT,
+      source TEXT NOT NULL CHECK(source <> ''),
+      PRIMARY KEY (thread_date, user_id)
+    );
+    CREATE TABLE reminders (
+      thread_date TEXT NOT NULL CHECK(thread_date <> ''),
+      reminded_at TEXT,
+      PRIMARY KEY (thread_date)
+    );
+    INSERT INTO users (user_id, display_name) VALUES ('123456789012345678', 'Custom Alice');
+    INSERT INTO users (user_id, display_name) VALUES ('999999999999999999', 'Zoe');
+    INSERT INTO submissions (thread_date, user_id, guesses, submitted_at, source)
+      VALUES ('2026-12-26', '123456789012345678', 1, '2026-12-26T10:00:00Z', 'tracked-submission');
+    INSERT INTO submissions (thread_date, user_id, guesses, submitted_at, source)
+      VALUES ('2026-01-01', '999999999999999999', 2, '2026-01-01T10:00:00Z', 'tracked-submission');
+    INSERT INTO reminders (thread_date, reminded_at)
+      VALUES ('2026-12-26', '2026-12-26T17:00:00Z');
+    INSERT INTO reminders (thread_date, reminded_at)
+      VALUES ('2026-01-01', '2026-01-01T17:00:00Z');
+    """
+)
+conn.commit()
+conn.close()
+PY
+if run_expect_ok "seed-reset-wipes-and-reseeds" env PATH="${STUB_BIN}:${PATH}" "${SEED_SCRIPT}" --reset --today 2026-12-26; then
+  if assert_contains "$LAST_OUT" "Seeded database (reset):" "reset-summary-output"; then
+    if python3 - "${TEST_DB}" <<'PY'
+import sqlite3
+import sys
+
+conn = sqlite3.connect(sys.argv[1])
+users = conn.execute("SELECT user_id, display_name FROM users ORDER BY user_id").fetchall()
+expected_users = [
+    ("123456789012345678", "Alice"),
+    ("234567890123456789", "Bob"),
+    ("345678901234567890", "Carol"),
+    ("456789012345678901", "Dave"),
+    ("567890123456789012", "Eve"),
+]
+assert users == expected_users, f"unexpected users after reset: {users}"
+
+assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 5
+assert conn.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 225
+assert conn.execute("SELECT COUNT(*) FROM reminders").fetchone()[0] == 45
+assert conn.execute("SELECT COUNT(*) FROM submissions WHERE user_id = '999999999999999999' OR thread_date = '2026-01-01'").fetchone()[0] == 0
+assert conn.execute("SELECT COUNT(*) FROM reminders WHERE thread_date = '2026-01-01'").fetchone()[0] == 0
+assert conn.execute("SELECT COUNT(*) FROM submissions WHERE source = 'tracked-submission'").fetchone()[0] == 0
+assert conn.execute(
+    "SELECT guesses, submitted_at, source FROM submissions WHERE thread_date = '2026-12-26' AND user_id = '123456789012345678'"
+).fetchone() == (3, "2026-12-26T19:10:00Z", "seed-submission")
+assert conn.execute(
+    "SELECT reminded_at FROM reminders WHERE thread_date = '2026-12-26'"
+).fetchone()[0] == "2026-12-26T18:00:00Z"
+conn.close()
+PY
+    then
+      PASS_COUNT=$((PASS_COUNT + 1))
+    else
+      echo "FAIL [seed-reset-wipes-and-reseeds]: database verification failed" >&2
+      FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+  fi
+fi
+
+# 16. --reset works on a brand-new empty database file
+reset_stubs
+if run_expect_ok "seed-reset-empty-db" env PATH="${STUB_BIN}:${PATH}" "${SEED_SCRIPT}" --reset --today 2026-12-26; then
+  if python3 - "${TEST_DB}" <<'PY'
+import sqlite3
+import sys
+
+conn = sqlite3.connect(sys.argv[1])
+assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 5
+assert conn.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 225
+assert conn.execute("SELECT COUNT(*) FROM reminders").fetchone()[0] == 45
+conn.close()
+PY
+  then
+    PASS_COUNT=$((PASS_COUNT + 1))
+  else
+    echo "FAIL [seed-reset-empty-db]: database verification failed" >&2
+    FAIL_COUNT=$((FAIL_COUNT + 1))
   fi
 fi
 

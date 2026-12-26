@@ -1,7 +1,8 @@
 #!/bin/sh
 # Seed the running discord-wordle-bot server pod's SQLite database with
-# deterministic fake Tracked users and 45 days of Submissions and Reminders
-# in insert-only mode (preserving all existing rows).
+# deterministic fake Tracked users and 45 days of Submissions and Reminders.
+# Defaults to insert-only mode (preserving existing rows); pass --reset to
+# delete all rows from submissions, reminders, and users before seeding.
 
 set -eu
 
@@ -19,13 +20,15 @@ DB_PATH="${DEFAULT_DB_PATH}"
 TIMEZONE_OVERRIDE=""
 TODAY_OVERRIDE=""
 PRINT_SQL=0
+RESET_MODE=0
 
 usage() {
   cat <<EOF
 Usage: $0 [options]
 
 Seed Tracked users, Submissions, and Reminders into the running server pod's
-SQLite database in insert-only mode (existing rows are preserved).
+SQLite database. Defaults to insert-only mode (existing rows are preserved);
+pass --reset to delete all existing rows before seeding.
 
 Options:
   --deployment <name>   Kubernetes Deployment name (default: ${DEFAULT_DEPLOYMENT}).
@@ -35,6 +38,7 @@ Options:
   --db-path <path>      SQLite database path inside the container (default: ${DEFAULT_DB_PATH}).
   --timezone <tz>       Override IANA timezone instead of reading server config.
   --today <YYYY-MM-DD>  Override today's date in the resolved timezone.
+  --reset               Delete all rows from submissions, reminders, and users before seeding.
   --print-sql           Print generated SQL to stdout instead of executing in pod.
   -h, --help            Show this help message.
 EOF
@@ -114,6 +118,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --print-sql)
       PRINT_SQL=1
+      shift
+      ;;
+    --reset)
+      RESET_MODE=1
       shift
       ;;
     -h|--help)
@@ -247,7 +255,8 @@ validate_date_yyyy_mm_dd() {
 
 generate_seed_sql() {
   today_date="$1"
-  awk -v today="$today_date" '
+  reset_mode="$2"
+  awk -v today="$today_date" -v reset_mode="$reset_mode" '
     function days_from_civil(y, m, day,   era, yoe, doy, doe) {
       y -= (m <= 2) ? 1 : 0
       era = int((y >= 0 ? y : y - 399) / 400)
@@ -336,6 +345,12 @@ generate_seed_sql() {
       print "  PRIMARY KEY (user_id)"
       print ");"
 
+      if (reset_mode == 1) {
+        print "DELETE FROM submissions;"
+        print "DELETE FROM reminders;"
+        print "DELETE FROM users;"
+      }
+
       for (u = 0; u < 5; u++) {
         printf "INSERT INTO users (user_id, display_name) VALUES ('\''%s'\'', '\''%s'\'') ON CONFLICT DO NOTHING;\n", user_ids[u], user_names[u]
       }
@@ -388,13 +403,18 @@ else
 fi
 
 if [ "$PRINT_SQL" -eq 1 ]; then
-  generate_seed_sql "$TODAY_DATE"
+  generate_seed_sql "$TODAY_DATE" "$RESET_MODE"
   exit 0
 fi
 
-if ! generate_seed_sql "$TODAY_DATE" | run_kubectl_exec 1 sqlite3 "$DB_PATH"; then
+if ! generate_seed_sql "$TODAY_DATE" "$RESET_MODE" | run_kubectl_exec 1 sqlite3 "$DB_PATH"; then
   echo "Error: failed to execute seed SQL against ${DEPLOYMENT} (${DB_PATH}); ensure 'tilt up' is running and the server pod is ready." >&2
   exit 1
 fi
 
-echo "Seeded database (insert-only): deployment=${DEPLOYMENT} db=${DB_PATH} timezone=${RESOLVED_TZ} window_end=${TODAY_DATE} days=45 users=5"
+mode_label="insert-only"
+if [ "$RESET_MODE" -eq 1 ]; then
+  mode_label="reset"
+fi
+
+echo "Seeded database (${mode_label}): deployment=${DEPLOYMENT} db=${DB_PATH} timezone=${RESOLVED_TZ} window_end=${TODAY_DATE} days=45 users=5"

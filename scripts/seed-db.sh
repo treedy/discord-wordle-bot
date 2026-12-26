@@ -45,8 +45,15 @@ EOF
 }
 
 require_value() {
-  if [ "$#" -lt 2 ]; then
-    echo "Error: $1 requires a value." >&2
+  if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+    echo "Error: $1 requires a non-empty value." >&2
+    exit 2
+  fi
+}
+
+require_non_empty() {
+  if [ -z "$2" ]; then
+    echo "Error: $1 requires a non-empty value." >&2
     exit 2
   fi
 }
@@ -60,6 +67,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --deployment=*)
       DEPLOYMENT="${1#--deployment=}"
+      require_non_empty "--deployment" "$DEPLOYMENT"
       shift
       ;;
     --container)
@@ -69,6 +77,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --container=*)
       CONTAINER="${1#--container=}"
+      require_non_empty "--container" "$CONTAINER"
       shift
       ;;
     --namespace)
@@ -78,6 +87,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --namespace=*)
       NAMESPACE="${1#--namespace=}"
+      require_non_empty "--namespace" "$NAMESPACE"
       shift
       ;;
     --config)
@@ -87,6 +97,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --config=*)
       CONFIG_PATH="${1#--config=}"
+      require_non_empty "--config" "$CONFIG_PATH"
       shift
       ;;
     --db-path)
@@ -96,6 +107,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --db-path=*)
       DB_PATH="${1#--db-path=}"
+      require_non_empty "--db-path" "$DB_PATH"
       shift
       ;;
     --timezone)
@@ -105,6 +117,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --timezone=*)
       TIMEZONE_OVERRIDE="${1#--timezone=}"
+      require_non_empty "--timezone" "$TIMEZONE_OVERRIDE"
       shift
       ;;
     --today)
@@ -114,6 +127,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --today=*)
       TODAY_OVERRIDE="${1#--today=}"
+      require_non_empty "--today" "$TODAY_OVERRIDE"
       shift
       ;;
     --print-sql)
@@ -162,23 +176,25 @@ run_kubectl_exec() {
 }
 
 is_valid_timezone() {
-  tz="$1"
-  if [ -z "$tz" ]; then
-    return 1
-  fi
-  case "$tz" in
-    *[!A-Za-z0-9_/+.-]*|*..*)
-      return 1
-      ;;
-  esac
-  if [ "$tz" = "UTC" ] || [ "$tz" = "Etc/UTC" ]; then
-    return 0
-  fi
-  if [ -d "/usr/share/zoneinfo" ]; then
-    [ -f "/usr/share/zoneinfo/${tz}" ]
-    return $?
-  fi
-  TZ="$tz" date +%Y-%m-%d >/dev/null 2>&1
+  (
+    export LC_ALL=C
+    tz="$1"
+    case "$tz" in
+      ""|/*|*/|*//*|.|..|./*|../*|*/.|*/..|*/./*|*/../*|*..*|*[!A-Za-z0-9_/+.-]*)
+        exit 1
+        ;;
+    esac
+    if [ "$tz" = "UTC" ] || [ "$tz" = "Etc/UTC" ]; then
+      exit 0
+    fi
+    if [ -d "/usr/share/zoneinfo" ]; then
+      zone_file="/usr/share/zoneinfo/${tz}"
+      [ -f "$zone_file" ] || exit 1
+      [ "$(dd if="$zone_file" bs=4 count=1 2>/dev/null)" = "TZif" ]
+      exit $?
+    fi
+    TZ="$tz" date +%Y-%m-%d >/dev/null 2>&1
+  )
 }
 
 extract_timezone_from_json() {
@@ -207,33 +223,33 @@ resolve_timezone() {
   printf '%s' "$DEFAULT_TIMEZONE"
 }
 
+AWK_CIVIL_CALENDAR='
+  function days_from_civil(y, m, day,   era, yoe, doy, doe) {
+    y -= (m <= 2) ? 1 : 0
+    era = int((y >= 0 ? y : y - 399) / 400)
+    yoe = y - era * 400
+    doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + day - 1
+    doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+  }
+  function civil_from_days(z,   era, doe, yoe, y, doy, mp, day, m) {
+    z += 719468
+    era = int((z >= 0 ? z : z - 146096) / 146097)
+    doe = z - era * 146097
+    yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+    mp = int((5 * doy + 2) / 153)
+    day = doy - int((153 * mp + 2) / 5) + 1
+    m = mp + (mp < 10 ? 3 : -9)
+    y += (m <= 2) ? 1 : 0
+    return sprintf("%04d-%02d-%02d", y, m, day)
+  }
+'
+
 validate_date_yyyy_mm_dd() {
   date_str="$1"
-  awk -v d="$date_str" '
-    function is_leap(y) {
-      return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))
-    }
-    function days_from_civil(y, m, day,   era, yoe, doy, doe) {
-      y -= (m <= 2) ? 1 : 0
-      era = int((y >= 0 ? y : y - 399) / 400)
-      yoe = y - era * 400
-      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + day - 1
-      doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
-      return era * 146097 + doe - 719468
-    }
-    function civil_from_days(z,   era, doe, yoe, y, doy, mp, day, m) {
-      z += 719468
-      era = int((z >= 0 ? z : z - 146096) / 146097)
-      doe = z - era * 146097
-      yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
-      y = yoe + era * 400
-      doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
-      mp = int((5 * doy + 2) / 153)
-      day = doy - int((153 * mp + 2) / 5) + 1
-      m = mp + (mp < 10 ? 3 : -9)
-      y += (m <= 2) ? 1 : 0
-      return sprintf("%04d-%02d-%02d", y, m, day)
-    }
+  awk -v d="$date_str" "${AWK_CIVIL_CALENDAR}"'
     BEGIN {
       if (d !~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/) {
         exit 1
@@ -256,28 +272,7 @@ validate_date_yyyy_mm_dd() {
 generate_seed_sql() {
   today_date="$1"
   reset_mode="$2"
-  awk -v today="$today_date" -v reset_mode="$reset_mode" '
-    function days_from_civil(y, m, day,   era, yoe, doy, doe) {
-      y -= (m <= 2) ? 1 : 0
-      era = int((y >= 0 ? y : y - 399) / 400)
-      yoe = y - era * 400
-      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + day - 1
-      doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
-      return era * 146097 + doe - 719468
-    }
-    function civil_from_days(z,   era, doe, yoe, y, doy, mp, day, m) {
-      z += 719468
-      era = int((z >= 0 ? z : z - 146096) / 146097)
-      doe = z - era * 146097
-      yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
-      y = yoe + era * 400
-      doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
-      mp = int((5 * doy + 2) / 153)
-      day = doy - int((153 * mp + 2) / 5) + 1
-      m = mp + (mp < 10 ? 3 : -9)
-      y += (m <= 2) ? 1 : 0
-      return sprintf("%04d-%02d-%02d", y, m, day)
-    }
+  awk -v today="$today_date" -v reset_mode="$reset_mode" "${AWK_CIVIL_CALENDAR}"'
     function score_for(offset, u,   idx) {
       if (offset == 0) {
         if (u == 0) return 3
@@ -402,12 +397,17 @@ else
   TODAY_DATE=$(TZ="$RESOLVED_TZ" date +%Y-%m-%d)
 fi
 
+SEED_SQL=$(generate_seed_sql "$TODAY_DATE" "$RESET_MODE") || {
+  echo "Error: failed to generate seed SQL." >&2
+  exit 1
+}
+
 if [ "$PRINT_SQL" -eq 1 ]; then
-  generate_seed_sql "$TODAY_DATE" "$RESET_MODE"
+  printf '%s\n' "$SEED_SQL"
   exit 0
 fi
 
-if ! generate_seed_sql "$TODAY_DATE" "$RESET_MODE" | run_kubectl_exec 1 sqlite3 "$DB_PATH"; then
+if ! printf '%s\n' "$SEED_SQL" | run_kubectl_exec 1 sqlite3 "$DB_PATH"; then
   echo "Error: failed to execute seed SQL against ${DEPLOYMENT} (${DB_PATH}); ensure 'tilt up' is running and the server pod is ready." >&2
   exit 1
 fi

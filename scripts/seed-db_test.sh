@@ -118,6 +118,46 @@ reset_stubs() {
 JSON
 }
 
+init_test_db() {
+  {
+    cat <<'SQL'
+CREATE TABLE users (
+  user_id TEXT NOT NULL CHECK(user_id <> ''),
+  display_name TEXT NOT NULL CHECK(display_name <> ''),
+  PRIMARY KEY (user_id)
+);
+CREATE TABLE submissions (
+  thread_date TEXT NOT NULL CHECK(thread_date <> ''),
+  user_id TEXT NOT NULL CHECK(user_id <> ''),
+  guesses INTEGER NOT NULL CHECK(guesses >= -1),
+  submitted_at TEXT,
+  source TEXT NOT NULL CHECK(source <> ''),
+  PRIMARY KEY (thread_date, user_id)
+);
+CREATE TABLE reminders (
+  thread_date TEXT NOT NULL CHECK(thread_date <> ''),
+  reminded_at TEXT,
+  PRIMARY KEY (thread_date)
+);
+INSERT INTO users (user_id, display_name) VALUES ('123456789012345678', 'Custom Alice');
+INSERT INTO users (user_id, display_name) VALUES ('999999999999999999', 'Zoe');
+INSERT INTO submissions (thread_date, user_id, guesses, submitted_at, source)
+  VALUES ('2026-12-26', '123456789012345678', 1, '2026-12-26T10:00:00Z', 'tracked-submission');
+INSERT INTO reminders (thread_date, reminded_at)
+  VALUES ('2026-12-26', '2026-12-26T17:00:00Z');
+SQL
+    cat
+  } | python3 -c '
+import sqlite3
+import sys
+
+conn = sqlite3.connect(sys.argv[1])
+conn.executescript(sys.stdin.read())
+conn.commit()
+conn.close()
+' "${TEST_DB}"
+}
+
 run_cmd() {
   set +e
   LAST_OUT=$("$@" 2>&1)
@@ -309,42 +349,7 @@ fi
 
 # 11. Conflict preservation & idempotency: existing rows survive repeated seed runs
 reset_stubs
-python3 - "${TEST_DB}" <<'PY'
-import sqlite3
-import sys
-
-conn = sqlite3.connect(sys.argv[1])
-conn.executescript(
-    """
-    CREATE TABLE users (
-      user_id TEXT NOT NULL CHECK(user_id <> ''),
-      display_name TEXT NOT NULL CHECK(display_name <> ''),
-      PRIMARY KEY (user_id)
-    );
-    CREATE TABLE submissions (
-      thread_date TEXT NOT NULL CHECK(thread_date <> ''),
-      user_id TEXT NOT NULL CHECK(user_id <> ''),
-      guesses INTEGER NOT NULL CHECK(guesses >= -1),
-      submitted_at TEXT,
-      source TEXT NOT NULL CHECK(source <> ''),
-      PRIMARY KEY (thread_date, user_id)
-    );
-    CREATE TABLE reminders (
-      thread_date TEXT NOT NULL CHECK(thread_date <> ''),
-      reminded_at TEXT,
-      PRIMARY KEY (thread_date)
-    );
-    INSERT INTO users (user_id, display_name) VALUES ('123456789012345678', 'Custom Alice');
-    INSERT INTO users (user_id, display_name) VALUES ('999999999999999999', 'Zoe');
-    INSERT INTO submissions (thread_date, user_id, guesses, submitted_at, source)
-      VALUES ('2026-12-26', '123456789012345678', 1, '2026-12-26T10:00:00Z', 'tracked-submission');
-    INSERT INTO reminders (thread_date, reminded_at)
-      VALUES ('2026-12-26', '2026-12-26T17:00:00Z');
-    """
-)
-conn.commit()
-conn.close()
-PY
+init_test_db </dev/null
 if run_expect_ok "seed-preserves-run1" env PATH="${STUB_BIN}:${PATH}" "${SEED_SCRIPT}" --today 2026-12-26 \
   && run_expect_ok "seed-preserves-run2" env PATH="${STUB_BIN}:${PATH}" "${SEED_SCRIPT}" --today 2026-12-26; then
   if python3 - "${TEST_DB}" <<'PY'
@@ -416,9 +421,9 @@ if run_expect_ok "print-sql-reset" "${SEED_SCRIPT}" --print-sql --reset --timezo
     && assert_contains "$LAST_OUT" "DELETE FROM reminders;" "reset-sql-del-rem" \
     && assert_contains "$LAST_OUT" "DELETE FROM users;" "reset-sql-del-users" \
     && assert_contains "$LAST_OUT" "COMMIT;" "reset-sql-commit"; then
-    if python3 - "${LAST_OUT}" <<'PY'
+    if printf '%s\n' "${LAST_OUT}" | python3 -c '
 import sys
-sql = sys.argv[1]
+sql = sys.stdin.read()
 begin_idx = sql.index("BEGIN IMMEDIATE;")
 del_sub_idx = sql.index("DELETE FROM submissions;")
 del_rem_idx = sql.index("DELETE FROM reminders;")
@@ -428,7 +433,7 @@ commit_idx = sql.index("COMMIT;")
 assert begin_idx < del_sub_idx < ins_idx < commit_idx
 assert begin_idx < del_rem_idx < ins_idx < commit_idx
 assert begin_idx < del_usr_idx < ins_idx < commit_idx
-PY
+'
     then
       PASS_COUNT=$((PASS_COUNT + 1))
     else
@@ -440,47 +445,13 @@ fi
 
 # 15. --reset wipes all existing rows (extra users, custom names, scanned submissions/reminders, out-of-window rows) and reseeds fresh dataset over WAL mode
 reset_stubs
-python3 - "${TEST_DB}" <<'PY'
-import sqlite3
-import sys
-
-conn = sqlite3.connect(sys.argv[1])
-conn.executescript(
-    """
-    PRAGMA journal_mode=WAL;
-    CREATE TABLE users (
-      user_id TEXT NOT NULL CHECK(user_id <> ''),
-      display_name TEXT NOT NULL CHECK(display_name <> ''),
-      PRIMARY KEY (user_id)
-    );
-    CREATE TABLE submissions (
-      thread_date TEXT NOT NULL CHECK(thread_date <> ''),
-      user_id TEXT NOT NULL CHECK(user_id <> ''),
-      guesses INTEGER NOT NULL CHECK(guesses >= -1),
-      submitted_at TEXT,
-      source TEXT NOT NULL CHECK(source <> ''),
-      PRIMARY KEY (thread_date, user_id)
-    );
-    CREATE TABLE reminders (
-      thread_date TEXT NOT NULL CHECK(thread_date <> ''),
-      reminded_at TEXT,
-      PRIMARY KEY (thread_date)
-    );
-    INSERT INTO users (user_id, display_name) VALUES ('123456789012345678', 'Custom Alice');
-    INSERT INTO users (user_id, display_name) VALUES ('999999999999999999', 'Zoe');
-    INSERT INTO submissions (thread_date, user_id, guesses, submitted_at, source)
-      VALUES ('2026-12-26', '123456789012345678', 1, '2026-12-26T10:00:00Z', 'tracked-submission');
-    INSERT INTO submissions (thread_date, user_id, guesses, submitted_at, source)
-      VALUES ('2026-01-01', '999999999999999999', 2, '2026-01-01T10:00:00Z', 'tracked-submission');
-    INSERT INTO reminders (thread_date, reminded_at)
-      VALUES ('2026-12-26', '2026-12-26T17:00:00Z');
-    INSERT INTO reminders (thread_date, reminded_at)
-      VALUES ('2026-01-01', '2026-01-01T17:00:00Z');
-    """
-)
-conn.commit()
-conn.close()
-PY
+init_test_db <<'SQL'
+PRAGMA journal_mode=WAL;
+INSERT INTO submissions (thread_date, user_id, guesses, submitted_at, source)
+  VALUES ('2026-01-01', '999999999999999999', 2, '2026-01-01T10:00:00Z', 'tracked-submission');
+INSERT INTO reminders (thread_date, reminded_at)
+  VALUES ('2026-01-01', '2026-01-01T17:00:00Z');
+SQL
 if run_expect_ok "seed-reset-wipes-and-reseeds" env PATH="${STUB_BIN}:${PATH}" "${SEED_SCRIPT}" --reset --today 2026-12-26; then
   if assert_contains "$LAST_OUT" "Seeded database (reset):" "reset-summary-output"; then
     if python3 - "${TEST_DB}" <<'PY'
@@ -539,6 +510,72 @@ PY
   else
     echo "FAIL [seed-reset-empty-db]: database verification failed" >&2
     FAIL_COUNT=$((FAIL_COUNT + 1))
+  fi
+fi
+
+# 17. Empty CLI option values are rejected with exit code 2
+for flag in --deployment --container --namespace --config --db-path --timezone --today; do
+  run_cmd "${SEED_SCRIPT}" "${flag}" ""
+  if [ "$LAST_RC" -ne 2 ]; then
+    echo "FAIL [empty-${flag}-space]: expected exit code 2, got ${LAST_RC}" >&2
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+  elif assert_contains "$LAST_OUT" "requires a non-empty value" "empty-${flag}-space"; then
+    PASS_COUNT=$((PASS_COUNT + 1))
+  fi
+
+  run_cmd "${SEED_SCRIPT}" "${flag}="
+  if [ "$LAST_RC" -ne 2 ]; then
+    echo "FAIL [empty-${flag}-eq]: expected exit code 2, got ${LAST_RC}" >&2
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+  elif assert_contains "$LAST_OUT" "requires a non-empty value" "empty-${flag}-eq"; then
+    PASS_COUNT=$((PASS_COUNT + 1))
+  fi
+done
+
+# 18. Hardened timezone validation rejects leading/trailing/double slashes, '.' segments, and non-TZif files
+for bad_tz in "/America/New_York" "America/New_York/" "America//New_York" "." "./UTC" "America/./New_York" "America/New_York/."; do
+  run_cmd "${SEED_SCRIPT}" --print-sql --timezone "${bad_tz}" --today 2026-12-26
+  if [ "$LAST_RC" -ne 2 ]; then
+    echo "FAIL [bad-tz-${bad_tz}]: expected exit code 2, got ${LAST_RC}" >&2
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+  elif assert_contains "$LAST_OUT" "invalid --timezone" "bad-tz-${bad_tz}"; then
+    PASS_COUNT=$((PASS_COUNT + 1))
+  fi
+done
+if [ -d "/usr/share/zoneinfo" ]; then
+  for non_tzif in "zone.tab" "leap-seconds.list"; do
+    if [ -f "/usr/share/zoneinfo/${non_tzif}" ]; then
+      run_cmd "${SEED_SCRIPT}" --print-sql --timezone "${non_tzif}" --today 2026-12-26
+      if [ "$LAST_RC" -ne 2 ]; then
+        echo "FAIL [non-tzif-${non_tzif}]: expected exit code 2, got ${LAST_RC}" >&2
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+      elif assert_contains "$LAST_OUT" "invalid --timezone" "non-tzif-${non_tzif}"; then
+        PASS_COUNT=$((PASS_COUNT + 1))
+      fi
+    fi
+  done
+fi
+
+# 19. generate_seed_sql failure is not masked and aborts before invoking kubectl exec sqlite3
+reset_stubs
+FAIL_AWK_BIN="${TMP_DIR}/failawk"
+mkdir -p "${FAIL_AWK_BIN}"
+cat > "${FAIL_AWK_BIN}/awk" <<'AWK'
+#!/bin/sh
+echo "stubbed awk failure" >&2
+exit 1
+AWK
+chmod +x "${FAIL_AWK_BIN}/awk"
+run_cmd env PATH="${FAIL_AWK_BIN}:${STUB_BIN}:${PATH}" "${SEED_SCRIPT}" --timezone America/New_York
+if [ "$LAST_RC" -eq 0 ]; then
+  echo "FAIL [generate-sql-failure]: expected non-zero exit code, got 0" >&2
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+elif assert_contains "$LAST_OUT" "failed to generate seed SQL" "generate-sql-failure"; then
+  if [ -f "${KUBECTL_LOG}" ] && grep -q "sqlite3" "${KUBECTL_LOG}"; then
+    echo "FAIL [generate-sql-failure]: kubectl exec sqlite3 should not be invoked when SQL generation fails" >&2
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+  else
+    PASS_COUNT=$((PASS_COUNT + 1))
   fi
 fi
 

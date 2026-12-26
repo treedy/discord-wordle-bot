@@ -255,3 +255,15 @@ local_resource(
     trigger_mode=TRIGGER_MODE_MANUAL,
     labels=['release'],
 )
+
+# Manual task to seed fake Tracked users and 45 days of Wordle stats into the
+# running server pod's SQLite database (insert-only; preserves existing rows).
+# Trigger from the Tilt UI or via: tilt trigger seed-db
+local_resource(
+    'seed-db',
+    cmd=['./scripts/seed-db.sh'],
+    auto_init=False,
+    trigger_mode=TRIGGER_MODE_MANUAL,
+    resource_deps=['discord-wordle-bot-server'],
+    labels=['database'],
+)

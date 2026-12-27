@@ -12,6 +12,7 @@ FROM alpine:3.24.1
 RUN apk add --no-cache \
     ca-certificates \
     coreutils \
+    sqlite \
     tzdata
 WORKDIR /app
 COPY --from=builder /src/discord-wordle-bot /app/discord-wordle-bot
